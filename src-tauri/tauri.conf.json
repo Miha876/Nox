@@ -18,6 +18,8 @@
         "maximizable": false,
         "fullscreen": false,
         "decorations": false,
+        "transparent": true,
+        "shadow": false,
         "center": true,
         "visible": false
       }

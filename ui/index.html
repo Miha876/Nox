@@ -46,7 +46,7 @@
       <!-- About & Security Popover -->
       <div class="info-popover" id="aboutPopover" role="dialog" aria-label="О программе Nox">
         <div class="info-popover-head">
-          <span>Nox · zapret2 (bol-van)</span>
+          <span>Nox</span>
           <button type="button" class="win-btn win-btn-sm" id="closeAboutPopover" aria-label="Закрыть окно сведений">
             <svg viewBox="0 0 16 16" fill="none">
               <path d="M4.5 4.5l7 7m0-7-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
@@ -54,24 +54,19 @@
           </button>
         </div>
         <p>
-          Локальный Windows-клиент управления штатным <strong>winws2.exe</strong> из официального
-          <strong>bol-van/zapret-win-bundle</strong> без телеметрии и сторонних серверов.
+          Клиент обхода блокировок для Windows. Работает локально, без телеметрии и сторонних серверов.
         </p>
         <div class="info-meta-list">
           <div class="info-meta-row">
-            <span>Сборка bundle</span>
-            <code id="aboutCommit">12ca9245f2</code>
+            <span>Версия</span>
+            <span id="aboutVersion">0.2.2</span>
           </div>
           <div class="info-meta-row">
-            <span>Целостность</span>
-            <span id="aboutIntegrity">Проверка…</span>
+            <span>Автор</span>
+            <span>Miha876</span>
           </div>
           <div class="info-meta-row">
-            <span>Права UAC</span>
-            <span id="aboutUac">—</span>
-          </div>
-          <div class="info-meta-row">
-            <span>Лицензия Nox</span>
+            <span>Лицензия</span>
             <span>MIT</span>
           </div>
         </div>
@@ -116,7 +111,7 @@
                 class="nox-switch"
                 id="mainSwitch"
                 aria-pressed="false"
-                aria-label="Включить обход zapret2"
+                aria-label="Включить обход"
               >
                 <svg class="emblem-svg" viewBox="0 0 82 82" aria-hidden="true">
                   <defs>
@@ -148,10 +143,9 @@
                 <span class="status-led" aria-hidden="true"></span>
                 <span id="statusHeadline">Остановлен</span>
               </div>
-              <div class="status-meta" id="statusMeta">Нажмите, чтобы запустить winws2</div>
+              <div class="status-meta" id="statusMeta">Нажмите, чтобы включить</div>
               <div class="status-metrics" id="statusMetrics">
                 <span>Сессия <strong class="metric-val" id="metricTimer">00:00:00</strong></span>
-                <span>Процесс <strong class="metric-val" id="metricPid">—</strong></span>
               </div>
             </div>
           </div>
@@ -166,9 +160,9 @@
                   </svg>
                 </span>
                 <div class="strategy-text">
-                  <div class="strategy-label">Стратегия zapret2</div>
+                  <div class="strategy-label">Стратегия</div>
                   <div class="strategy-value" id="activeStrategyName">ALT</div>
-                  <div class="strategy-sub" id="activeStrategyDesc">preset2_example · fake + multidisorder + QUIC</div>
+                  <div class="strategy-sub" id="activeStrategyDesc">Универсальный профиль по умолчанию</div>
                 </div>
               </div>
               <svg class="strategy-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -193,14 +187,13 @@
               <button type="button" class="quick-tile" id="quickGameFilter" role="switch" aria-checked="false">
                 <div class="quick-tile-top">
                   <svg class="quick-tile-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path d="M5.2 13.8 3.6 15.4a1.6 1.6 0 0 1-2.6-1.4l.7-4.7A3.8 3.8 0 0 1 5.4 6h9.2a3.8 3.8 0 0 1 3.7 3.3l.7 4.7a1.6 1.6 0 0 1-2.6 1.4l-1.6-1.6a2.2 2.2 0 0 0-1.6-.6H6.8a2.2 2.2 0 0 0-1.6.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
-                    <path d="M6.8 9.6v2.2M5.7 10.7h2.2M13.2 9.9h.01M14.7 11.1h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    <path d="M10 2.6 15.8 5v4.5c0 3.7-2.5 6.3-5.8 7.5-3.3-1.2-5.8-3.8-5.8-7.5V5L10 2.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
                   </svg>
                   <span class="switch-track"><span class="switch-thumb"></span></span>
                 </div>
                 <div>
-                  <div class="quick-tile-title">UDP-фильтр</div>
-                  <div class="quick-tile-desc" id="quickGameFilterDesc">WireGuard · UDP</div>
+                  <div class="quick-tile-title">Обход VPN</div>
+                  <div class="quick-tile-desc" id="quickGameFilterDesc">Для WireGuard</div>
                 </div>
               </button>
             </div>
@@ -212,17 +205,17 @@
           <div class="view-head">
             <div>
               <div class="view-title">Настройки</div>
-              <div class="view-subtitle">Локальные параметры клиента и ядра winws2</div>
+              <div class="view-subtitle">Параметры работы и запуска</div>
             </div>
           </div>
 
           <div class="settings-group">
-            <div class="group-label">Запуск и системный трей</div>
+            <div class="group-label">Запуск и трей</div>
             <div class="group-list">
               <button type="button" class="setting-row" id="settingAutostart" role="switch" aria-checked="false">
                 <div class="setting-copy">
                   <div class="setting-name">Автозагрузка с Windows</div>
-                  <div class="setting-hint">Планировщик заданий (свёрнутой в трей)</div>
+                  <div class="setting-hint">Запускать свёрнутым при входе в систему</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
@@ -230,7 +223,7 @@
               <button type="button" class="setting-row" data-setting="auto_connect" role="switch" aria-checked="false">
                 <div class="setting-copy">
                   <div class="setting-name">Запускать обход при старте</div>
-                  <div class="setting-hint">Активировать выбранный ALT-профиль сразу</div>
+                  <div class="setting-hint">Включать автоматически при открытии</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
@@ -238,7 +231,7 @@
               <button type="button" class="setting-row" data-setting="minimize_to_tray" role="switch" aria-checked="true">
                 <div class="setting-copy">
                   <div class="setting-name">Сворачивать в трей при закрытии</div>
-                  <div class="setting-hint">Кнопка закрытия прячет окно без остановки</div>
+                  <div class="setting-hint">Не останавливать обход при закрытии окна</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
@@ -246,7 +239,7 @@
               <button type="button" class="setting-row" data-setting="start_minimized" role="switch" aria-checked="false">
                 <div class="setting-copy">
                   <div class="setting-name">Запускать свёрнутым в трей</div>
-                  <div class="setting-hint">Тихий старт в области уведомлений</div>
+                  <div class="setting-hint">Скрывать окно при старте</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
@@ -254,55 +247,42 @@
           </div>
 
           <div class="settings-group">
-            <div class="group-label">Фильтрация zapret2 (bol-van)</div>
+            <div class="group-label">Сеть и обход</div>
             <div class="group-list">
               <div class="setting-row setting-row-segment-head">
                 <div class="setting-copy">
-                  <div class="setting-name">Профиль перехвата WinDivert</div>
-                  <div class="setting-hint">Штатные фильтры из официального bundle</div>
+                  <div class="setting-name">Режим работы</div>
+                  <div class="setting-hint">Какие соединения обрабатывать</div>
                 </div>
               </div>
-              <div class="segment-control" role="radiogroup" aria-label="Профиль перехвата WinDivert">
-                <button type="button" class="segment-btn is-selected" data-driver="balanced" role="radio" aria-checked="true">TCP + QUIC</button>
-                <button type="button" class="segment-btn" data-driver="tcp" role="radio" aria-checked="false">Только TCP</button>
+              <div class="segment-control" role="radiogroup" aria-label="Режим работы">
+                <button type="button" class="segment-btn is-selected" data-driver="balanced" role="radio" aria-checked="true">Стандартный</button>
+                <button type="button" class="segment-btn" data-driver="tcp" role="radio" aria-checked="false">Только сайты</button>
                 <button type="button" class="segment-btn" data-driver="extended" role="radio" aria-checked="false">Полный</button>
               </div>
 
               <button type="button" class="setting-row setting-row-top-border" data-setting="game_filter" role="switch" aria-checked="false">
                 <div class="setting-copy">
-                  <div class="setting-name">Фильтр WireGuard (UDP)</div>
-                  <div class="setting-hint" id="settingGameFilterHint">Дополнительный UDP-фильтр WireGuard (голос Discord встроен)</div>
+                  <div class="setting-name">Обход VPN (WireGuard)</div>
+                  <div class="setting-hint" id="settingGameFilterHint">Для подключения к VPN на базе WireGuard</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
 
               <button type="button" class="setting-row" data-setting="use_youtube_hostlist" role="switch" aria-checked="true">
                 <div class="setting-copy">
-                  <div class="setting-name">Отдельный профиль YouTube</div>
-                  <div class="setting-hint">Использовать штатный files\list-youtube.txt</div>
+                  <div class="setting-name">Усиление для YouTube</div>
+                  <div class="setting-hint">Отдельные правила для загрузки видео</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
 
               <button type="button" class="setting-row" id="btnSettingsBenchmark">
                 <div class="setting-copy">
-                  <div class="setting-name">Автоподбор стратегии ALT</div>
-                  <div class="setting-hint">Тест всех 6 профилей по 16 целям (HTTPS + ping)</div>
+                  <div class="setting-name">Подбор стратегии</div>
+                  <div class="setting-hint">Проверить все профили и выбрать лучший</div>
                 </div>
                 <span class="setting-action-pill">Запустить</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="settings-group">
-            <div class="group-label">Интерфейс</div>
-            <div class="group-list">
-              <button type="button" class="setting-row" id="btnReplayIntro">
-                <div class="setting-copy">
-                  <div class="setting-name">Стартовая заставка Nox</div>
-                  <div class="setting-hint">Повторно посмотреть анимацию без изменения настроек и теста</div>
-                </div>
-                <span class="setting-action-pill">Показать</span>
               </button>
             </div>
           </div>
@@ -329,14 +309,14 @@
           <div class="view-head view-head-compact">
             <div>
               <div class="view-title">Журнал</div>
-              <div class="view-subtitle">События процесса winws2 и клиента Nox</div>
+              <div class="view-subtitle">История работы</div>
             </div>
           </div>
 
           <div class="logs-toolbar">
             <div class="filter-pills" role="tablist" aria-label="Фильтр журнала">
               <button type="button" class="filter-pill is-selected" data-log-filter="all">Все</button>
-              <button type="button" class="filter-pill" data-log-filter="core">winws2</button>
+              <button type="button" class="filter-pill" data-log-filter="core">Обход</button>
               <button type="button" class="filter-pill" data-log-filter="sys">Клиент</button>
             </div>
             <div class="log-icon-actions">
@@ -358,7 +338,6 @@
 
           <div class="logs-footer">
             <span class="logs-hint" id="logCountLabel">Записей: 0</span>
-            <span class="logs-hint" id="logIntegrityBadge">SHA-256: проверка…</span>
           </div>
         </section>
       </div>
@@ -388,14 +367,6 @@
             <span class="nav-badge-dot" id="logUnreadDot" aria-hidden="true"></span>
           </button>
         </nav>
-
-        <div class="window-statusbar">
-          <span class="engine-chip">
-            <span class="engine-dot" aria-hidden="true"></span>
-            <span id="engineStatusText">winws2 · ожидание</span>
-          </span>
-          <span id="footerBundleLabel">zapret2 · bol-van</span>
-        </div>
       </footer>
 
       <!-- ALT Strategy Drawer -->
@@ -460,7 +431,7 @@
             </svg>
           </div>
           <div class="intro-wordmark">Nox</div>
-          <div class="intro-sub" id="introSub">v0.2.2 · графит и фиолетовый свет</div>
+          <div class="intro-sub" id="introSub">v0.2.2</div>
           <div class="intro-progress-track" aria-hidden="true">
             <div class="intro-progress-fill"></div>
           </div>
@@ -472,8 +443,8 @@
       <section class="benchmark-overlay" id="benchmarkOverlay" role="dialog" aria-modal="true" aria-labelledby="benchmarkTitle" aria-hidden="true">
         <div class="bench-head">
           <div class="bench-head-copy">
-            <div class="bench-title" id="benchmarkTitle">Подбор стратегии ALT</div>
-            <div class="bench-subtitle" id="benchmarkSubtitle">Последовательный тест 6 профилей · 16 целей</div>
+            <div class="bench-title" id="benchmarkTitle">Подбор стратегии</div>
+            <div class="bench-subtitle" id="benchmarkSubtitle">Проверка всех 6 профилей</div>
           </div>
           <button type="button" class="win-btn" id="btnCloseBenchmark" aria-label="Закрыть результаты" hidden>
             <svg viewBox="0 0 16 16" fill="none">
@@ -494,7 +465,7 @@
             </div>
 
             <div class="bench-phase-row">
-              <span id="benchPhaseText">Подготовка запуска winws2…</span>
+              <span id="benchPhaseText">Подготовка проверки…</span>
               <strong id="benchPercent">0%</strong>
             </div>
 
@@ -503,15 +474,14 @@
             </div>
 
             <div class="bench-scope-pills" aria-label="Проверяемые группы целей">
-              <span class="scope-pill is-priority">Discord · 4</span>
-              <span class="scope-pill is-priority">YouTube · 4</span>
-              <span class="scope-pill">Google · 2</span>
-              <span class="scope-pill">Cloudflare · 2</span>
-              <span class="scope-pill">DNS ping · 4</span>
+              <span class="scope-pill is-priority">Discord</span>
+              <span class="scope-pill is-priority">YouTube</span>
+              <span class="scope-pill">Google</span>
+              <span class="scope-pill">Сайты</span>
             </div>
 
             <div class="bench-voice-note">
-              Discord 4/4 — HTTPS, голос не проверяется
+              Проверяются сайты — голосовые звонки работают отдельно
             </div>
           </div>
 
@@ -542,7 +512,7 @@
           </div>
 
           <div class="bench-scope-note" id="benchScopeNote">
-            Discord 4/4 — HTTPS, голос не проверяется. Проверено на каждом ALT: 12 HTTPS (TLS) и 16 ping; отсутствие ICMP не означает недоступность.
+            Проверяется доступность сайтов и время отклика.
           </div>
 
           <div class="bench-table-head" aria-hidden="true">

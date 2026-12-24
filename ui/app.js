@@ -10,9 +10,9 @@
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
-    balanced: "TCP 80,443 + QUIC",
-    tcp: "Только TCP 80,443",
-    extended: "TCP + QUIC + UDP (preset2)"
+    balanced: "Стандартный",
+    tcp: "Только сайты",
+    extended: "Полный"
   };
 
   const state = {
@@ -53,9 +53,7 @@
     aboutBtn: document.getElementById("aboutBtn"),
     aboutPopover: document.getElementById("aboutPopover"),
     closeAboutPopover: document.getElementById("closeAboutPopover"),
-    aboutCommit: document.getElementById("aboutCommit"),
-    aboutIntegrity: document.getElementById("aboutIntegrity"),
-    aboutUac: document.getElementById("aboutUac"),
+    aboutVersion: document.getElementById("aboutVersion"),
     btnToTray: document.getElementById("btnToTray"),
     btnMinimize: document.getElementById("btnMinimize"),
     btnClose: document.getElementById("btnClose"),
@@ -64,7 +62,6 @@
     statusHeadline: document.getElementById("statusHeadline"),
     statusMeta: document.getElementById("statusMeta"),
     metricTimer: document.getElementById("metricTimer"),
-    metricPid: document.getElementById("metricPid"),
     openStrategyDrawer: document.getElementById("openStrategyDrawer"),
     activeStrategyName: document.getElementById("activeStrategyName"),
     activeStrategyDesc: document.getElementById("activeStrategyDesc"),
@@ -80,8 +77,6 @@
       logs: document.getElementById("view-logs")
     },
     logUnreadDot: document.getElementById("logUnreadDot"),
-    engineStatusText: document.getElementById("engineStatusText"),
-    footerBundleLabel: document.getElementById("footerBundleLabel"),
     drawerBackdrop: document.getElementById("drawerBackdrop"),
     strategyDrawer: document.getElementById("strategyDrawer"),
     closeStrategyDrawer: document.getElementById("closeStrategyDrawer"),
@@ -93,12 +88,10 @@
     settingRows: Array.from(document.querySelectorAll("[data-setting]")),
     driverBtns: Array.from(document.querySelectorAll("[data-driver]")),
     btnSettingsBenchmark: document.getElementById("btnSettingsBenchmark"),
-    btnReplayIntro: document.getElementById("btnReplayIntro"),
     btnVerifyIntegrity: document.getElementById("btnVerifyIntegrity"),
     btnResetSettings: document.getElementById("btnResetSettings"),
     logConsole: document.getElementById("logConsole"),
     logCountLabel: document.getElementById("logCountLabel"),
-    logIntegrityBadge: document.getElementById("logIntegrityBadge"),
     logFilterBtns: Array.from(document.querySelectorAll("[data-log-filter]")),
     btnCopyLogs: document.getElementById("btnCopyLogs"),
     btnClearLogs: document.getElementById("btnClearLogs"),
@@ -163,8 +156,8 @@
     return state.strategies.find((s) => s.id === id) || state.strategies[0] || {
       id: "preset2",
       name: "ALT",
-      tag: "Штатная preset2",
-      desc: "preset2_example · fake + multidisorder + QUIC"
+      tag: "Основной",
+      desc: "Универсальный профиль по умолчанию"
     };
   }
 
@@ -270,9 +263,6 @@
     els.btnSettingsBenchmark.disabled = engineLocked;
     els.btnDrawerRunBenchmark.disabled = engineLocked;
     els.btnResetSettings.disabled = engineLocked;
-    if (els.btnReplayIntro) {
-      els.btnReplayIntro.disabled = isBench || state.introActive;
-    }
     els.btnRetestBenchmark.disabled = engineLocked;
     if (els.btnApplyRecommended) {
       els.btnApplyRecommended.disabled = engineLocked;
@@ -360,37 +350,25 @@
     );
 
     if (isBench) {
-      els.mainSwitch.setAttribute("aria-label", "Идёт тестирование стратегий ALT");
-      els.statusHeadline.textContent = "Тест стратегий…";
-      els.statusMeta.textContent = "Последовательная проверка 6 профилей ALT";
-      els.metricPid.textContent = "тест";
-      els.engineStatusText.textContent = "winws2 · тест ALT…";
+      els.mainSwitch.setAttribute("aria-label", "Идёт подбор стратегии");
+      els.statusHeadline.textContent = "Подбор стратегии…";
+      els.statusMeta.textContent = "Проверка 6 профилей";
     } else if (snap.status === "idle") {
-      els.mainSwitch.setAttribute("aria-label", "Включить обход zapret2");
+      els.mainSwitch.setAttribute("aria-label", "Включить обход");
       els.statusHeadline.textContent = "Остановлен";
-      els.statusMeta.textContent = "Нажмите, чтобы запустить winws2";
-      els.metricPid.textContent = "—";
-      els.engineStatusText.textContent = "winws2 · ожидание";
+      els.statusMeta.textContent = "Нажмите, чтобы включить";
     } else if (snap.status === "connecting") {
-      els.mainSwitch.setAttribute("aria-label", "Отменить запуск zapret2");
-      els.statusHeadline.textContent = "Запуск…";
-      els.statusMeta.textContent = `Применение ${strat.name} · WinDivert`;
-      els.metricPid.textContent = "…";
-      els.engineStatusText.textContent = "winws2 · инициализация…";
+      els.mainSwitch.setAttribute("aria-label", "Отменить подключение");
+      els.statusHeadline.textContent = "Подключение…";
+      els.statusMeta.textContent = strat.name;
     } else if (snap.status === "active") {
-      els.mainSwitch.setAttribute("aria-label", "Остановить обход zapret2");
+      els.mainSwitch.setAttribute("aria-label", "Остановить обход");
       els.statusHeadline.textContent = "Обход активен";
       els.statusMeta.textContent = `${strat.name} · ${driverLabel}`;
-      els.metricPid.textContent = snap.pid ? `PID ${snap.pid}` : "активен";
-      els.engineStatusText.textContent = snap.pid ? `winws2 · PID ${snap.pid}` : "winws2 · активен";
     } else {
-      els.mainSwitch.setAttribute("aria-label", "Повторить запуск zapret2");
+      els.mainSwitch.setAttribute("aria-label", "Повторить запуск");
       els.statusHeadline.textContent = "Ошибка запуска";
-      els.statusMeta.textContent = snap.last_error || "Процесс winws2 завершился с ошибкой";
-      els.metricPid.textContent = snap.last_exit_code !== null && snap.last_exit_code !== undefined
-        ? `код ${snap.last_exit_code}`
-        : "сбой";
-      els.engineStatusText.textContent = "winws2 · ошибка";
+      els.statusMeta.textContent = snap.last_error || "Не удалось включить обход";
     }
 
     syncUptimeTicker();
@@ -417,19 +395,19 @@
     const udpEffective = isUdpFilterEffective(snap.settings);
     els.quickGameFilter.setAttribute("aria-checked", String(udpEffective));
     if (extendedMode) {
-      els.quickGameFilterDesc.textContent = "Всегда вкл · Полный";
-      els.quickGameFilter.title = "В режиме перехвата «Полный» UDP-фильтр всегда включён";
+      els.quickGameFilterDesc.textContent = "Включён · Полный";
+      els.quickGameFilter.title = "В режиме «Полный» обход VPN всегда включён";
     } else {
       els.quickGameFilterDesc.textContent = snap.settings.game_filter
-        ? "Активен · UDP"
-        : "WireGuard · UDP";
+        ? "Включён"
+        : "Для WireGuard";
       els.quickGameFilter.removeAttribute("title");
     }
 
     if (els.settingGameFilterHint) {
       els.settingGameFilterHint.textContent = extendedMode
-        ? "Всегда включён в режиме перехвата «Полный»"
-        : "Дополнительный UDP-фильтр WireGuard (голос Discord встроен)";
+        ? "Всегда включён в режиме «Полный»"
+        : "Для подключения к VPN на базе WireGuard";
     }
 
     els.settingRows.forEach((row) => {
@@ -437,7 +415,7 @@
       if (key === "game_filter") {
         row.setAttribute("aria-checked", String(udpEffective));
         if (extendedMode) {
-          row.title = "В режиме перехвата «Полный» UDP-фильтр всегда включён";
+          row.title = "В режиме «Полный» обход VPN всегда включён";
         } else {
           row.removeAttribute("title");
         }
@@ -452,20 +430,15 @@
       btn.setAttribute("aria-checked", String(selected));
     });
 
-    // About & integrity metadata
+    // About metadata
     const appVer = snap.app_version || DEFAULT_APP_VERSION;
-    const shortCommit = (snap.bundle_commit || "").slice(0, 10);
     els.aboutBtn.textContent = `v${appVer}`;
     if (els.introSub) {
-      els.introSub.textContent = `v${appVer} · графит и фиолетовый свет`;
+      els.introSub.textContent = `v${appVer}`;
     }
-    els.aboutCommit.textContent = shortCommit || "12ca9245f2";
-    els.aboutIntegrity.textContent = snap.integrity_ok ? "SHA-256 OK" : "Ошибка проверки";
-    els.aboutUac.textContent = snap.is_elevated ? "Администратор" : "Ограниченные";
-    els.logIntegrityBadge.textContent = snap.integrity_ok
-      ? "SHA-256: подтверждено"
-      : "SHA-256: требуется проверка";
-    els.footerBundleLabel.textContent = `zapret2 · ${shortCommit || "bol-van"}`;
+    if (els.aboutVersion) {
+      els.aboutVersion.textContent = `v${appVer}`;
+    }
 
     syncControlDisabledStates();
   }
@@ -718,7 +691,7 @@
     if (state.benchmarkCancelling) {
       els.benchPhaseText.textContent = "Отмена теста и восстановление профиля…";
     } else if (progress.phase === "starting_engine") {
-      els.benchPhaseText.textContent = `Запуск winws2 (${progress.current_strategy_name})…`;
+      els.benchPhaseText.textContent = `Запуск профиля ${progress.current_strategy_name}…`;
     } else if (progress.phase === "probing") {
       els.benchPhaseText.textContent = `Проверка целей: ${progress.target_completed} / ${progress.target_total}`;
     } else if (progress.phase === "restoring") {
@@ -957,7 +930,7 @@
 
       const detailSummary = document.createElement("span");
       if (!item.engine_started) {
-        detailSummary.textContent = item.engine_error || "Не удалось запустить winws2";
+        detailSummary.textContent = item.engine_error || "Не удалось запустить профиль";
       } else {
         const pingPart = item.avg_ping_ms ? `${item.avg_ping_ms} мс` : "—";
         detailSummary.textContent = `HTTPS ${item.http_ok_total}/${item.http_total} · Ping ${item.ping_ok_total}/${item.ping_total} (${pingPart})`;
@@ -1064,7 +1037,7 @@
 
     els.benchCurrentStrat.textContent = "ALT";
     els.benchStepBadge.textContent = "1 / 6";
-    els.benchPhaseText.textContent = "Подготовка запуска winws2…";
+    els.benchPhaseText.textContent = "Подготовка проверки…";
     els.benchPercent.textContent = "0%";
     els.benchProgressFill.style.width = "0%";
     els.benchProgressBar.setAttribute("aria-valuenow", "0");
@@ -1187,7 +1160,7 @@
 
     const appVer = (snap && snap.app_version) || DEFAULT_APP_VERSION;
     if (els.introSub) {
-      els.introSub.textContent = `v${appVer} · графит и фиолетовый свет`;
+      els.introSub.textContent = `v${appVer}`;
     }
     els.btnSkipIntro.textContent = state.introRunBenchmarkAfter
       ? "Пропустить подбор"
@@ -1260,7 +1233,7 @@
 
     const appVer = (state.snapshot && state.snapshot.app_version) || DEFAULT_APP_VERSION;
     if (els.introSub) {
-      els.introSub.textContent = `v${appVer} · графит и фиолетовый свет`;
+      els.introSub.textContent = `v${appVer}`;
     }
     if (mode === "replay") {
       els.btnSkipIntro.textContent = "Закрыть";
@@ -1468,7 +1441,7 @@
         : await callBackend("start_engine");
       renderSnapshot(snap);
     } catch (err) {
-      showToast("Ошибка winws2", String(err), true);
+      showToast("Не удалось запустить обход", String(err), true);
     } finally {
       state.busy = false;
       syncControlDisabledStates();
@@ -1510,7 +1483,7 @@
       const snap = await callBackend("set_driver_mode", { driverMode });
       renderSnapshot(snap);
     } catch (err) {
-      showToast("Ошибка смены профиля WinDivert", String(err), true);
+      showToast("Ошибка смены режима работы", String(err), true);
     } finally {
       state.busy = false;
       syncControlDisabledStates();
@@ -1649,9 +1622,6 @@
     } catch (_) {}
   });
   els.btnSettingsBenchmark.addEventListener("click", () => startAltBenchmark(false));
-  if (els.btnReplayIntro) {
-    els.btnReplayIntro.addEventListener("click", handleReplayIntro);
-  }
   els.btnSkipIntro.addEventListener("click", handleSkipIntro);
   els.introOverlay.addEventListener("click", (e) => {
     if (e.target === els.btnSkipIntro || els.btnSkipIntro.contains(e.target)) return;

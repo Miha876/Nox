@@ -235,7 +235,7 @@ fn apply_setting_flag(
     match flag_name {
         "game_filter" => {
             settings.game_filter = value;
-            Ok("Фильтр WireGuard (UDP)")
+            Ok("Обход VPN (WireGuard)")
         }
         "use_youtube_hostlist" => {
             settings.use_youtube_hostlist = value;
@@ -2053,7 +2053,7 @@ mod tests {
 
         let game_label =
             apply_setting_flag(&mut settings, "game_filter", true).expect("game_filter should apply");
-        assert_eq!(game_label, "Фильтр WireGuard (UDP)");
+        assert_eq!(game_label, "Обход VPN (WireGuard)");
         assert!(settings.game_filter);
 
         apply_setting_flag(&mut settings, "use_youtube_hostlist", false)

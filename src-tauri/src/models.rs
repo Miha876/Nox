@@ -75,9 +75,9 @@ pub enum DriverMode {
 impl DriverMode {
     pub fn label(self) -> &'static str {
         match self {
-            DriverMode::Balanced => "TCP 80,443 + QUIC",
-            DriverMode::Tcp => "Только TCP 80,443",
-            DriverMode::Extended => "TCP + QUIC + UDP (preset2)",
+            DriverMode::Balanced => "Стандартный",
+            DriverMode::Tcp => "Только сайты",
+            DriverMode::Extended => "Полный",
         }
     }
 }
