@@ -65,8 +65,8 @@ pub enum DriverMode {
     /// TCP 80,443 + QUIC (`windivert_part.quic_initial_ietf.txt`).
     #[default]
     Balanced,
-    /// Базовый режим только TCP 80,443 (HTTP и TLS), без QUIC; независимый флаг
-    /// `discord_voice_flowseal` добавляет явное исключение для Discord Voice и Discord Media.
+    /// Базовый режим только TCP 80,443 (HTTP и TLS), без QUIC; профиль
+    /// Discord Voice · Flowseal (голос и media) встроен всегда.
     Tcp,
     /// Полный профиль `preset2_example`: TCP 80,443 + QUIC + Discord/STUN/WireGuard.
     Extended,
@@ -96,7 +96,7 @@ pub enum EngineStatus {
 /// Пользовательские настройки клиента.
 /// Содержат только безопасные типизированные флаги (без путей и произвольных аргументов).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "SettingsWire")]
 pub struct Settings {
     pub strategy_id: StrategyId,
     pub driver_mode: DriverMode,
@@ -105,15 +105,65 @@ pub struct Settings {
     pub start_minimized: bool,
     pub game_filter: bool,
     pub use_youtube_hostlist: bool,
-    /// Независимый профиль Discord Voice · Flowseal (Discord Voice UDP + Discord Media TCP).
-    /// При `true` добавляется всегда — независимо от `driver_mode`, `game_filter`,
-    /// `use_youtube_hostlist` и выбранной ALT-стратегии (включая базовый TCP-режим),
-    /// не активируя WireGuard без `game_filter` или `DriverMode::Extended`.
-    #[serde(default)]
-    pub discord_voice_flowseal: bool,
     pub onboarding_completed_version: Option<String>,
     pub intro_shown_install_id: Option<String>,
     pub initial_benchmark_completed: bool,
+}
+
+/// Промежуточная схема десериализации `settings.json` для обратной совместимости с v0.2.2,
+/// где присутствовал флаг `discord_voice_flowseal`. Сохраняет защиту `deny_unknown_fields`.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SettingsWire {
+    strategy_id: StrategyId,
+    driver_mode: DriverMode,
+    auto_connect: bool,
+    minimize_to_tray: bool,
+    start_minimized: bool,
+    game_filter: bool,
+    use_youtube_hostlist: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    discord_voice_flowseal: bool,
+    onboarding_completed_version: Option<String>,
+    intro_shown_install_id: Option<String>,
+    initial_benchmark_completed: bool,
+}
+
+impl Default for SettingsWire {
+    fn default() -> Self {
+        let d = Settings::default();
+        Self {
+            strategy_id: d.strategy_id,
+            driver_mode: d.driver_mode,
+            auto_connect: d.auto_connect,
+            minimize_to_tray: d.minimize_to_tray,
+            start_minimized: d.start_minimized,
+            game_filter: d.game_filter,
+            use_youtube_hostlist: d.use_youtube_hostlist,
+            discord_voice_flowseal: false,
+            onboarding_completed_version: d.onboarding_completed_version,
+            intro_shown_install_id: d.intro_shown_install_id,
+            initial_benchmark_completed: d.initial_benchmark_completed,
+        }
+    }
+}
+
+impl From<SettingsWire> for Settings {
+    fn from(wire: SettingsWire) -> Self {
+        Self {
+            strategy_id: wire.strategy_id,
+            driver_mode: wire.driver_mode,
+            auto_connect: wire.auto_connect,
+            minimize_to_tray: wire.minimize_to_tray,
+            start_minimized: wire.start_minimized,
+            game_filter: wire.game_filter,
+            use_youtube_hostlist: wire.use_youtube_hostlist,
+            onboarding_completed_version: wire.onboarding_completed_version,
+            intro_shown_install_id: wire.intro_shown_install_id,
+            initial_benchmark_completed: wire.initial_benchmark_completed,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -126,7 +176,6 @@ impl Default for Settings {
             start_minimized: false,
             game_filter: false,
             use_youtube_hostlist: true,
-            discord_voice_flowseal: false,
             onboarding_completed_version: None,
             intro_shown_install_id: None,
             initial_benchmark_completed: false,
@@ -309,9 +358,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_default_has_discord_voice_flowseal_disabled() {
+    fn settings_default_values_are_expected() {
         let settings = Settings::default();
-        assert!(!settings.discord_voice_flowseal);
         assert_eq!(settings.strategy_id, StrategyId::Preset2);
         assert_eq!(settings.driver_mode, DriverMode::Balanced);
         assert!(!settings.game_filter);
@@ -319,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_deserialize_defaults_missing_discord_voice_flowseal_to_false() {
+    fn settings_deserialize_v021_without_flowseal_field() {
         let legacy_json = r#"{
             "strategy_id": "alt3",
             "driver_mode": "extended",
@@ -333,12 +381,54 @@ mod tests {
             "initial_benchmark_completed": true
         }"#;
 
-        let parsed: Settings = serde_json::from_str(legacy_json).expect("legacy settings json");
+        let parsed: Settings = serde_json::from_str(legacy_json).expect("v0.2.1 settings json");
         assert_eq!(parsed.strategy_id, StrategyId::Alt3);
         assert_eq!(parsed.driver_mode, DriverMode::Extended);
         assert!(parsed.game_filter);
         assert!(!parsed.use_youtube_hostlist);
-        assert!(!parsed.discord_voice_flowseal);
+    }
+
+    #[test]
+    fn settings_deserialize_v022_ignores_removed_flowseal_field_and_omits_on_serialize() {
+        for flag in ["true", "false"] {
+            let v022_json = format!(
+                r#"{{
+                    "strategy_id": "alt4",
+                    "driver_mode": "extended",
+                    "auto_connect": true,
+                    "minimize_to_tray": true,
+                    "start_minimized": false,
+                    "game_filter": true,
+                    "use_youtube_hostlist": false,
+                    "discord_voice_flowseal": {flag},
+                    "onboarding_completed_version": "0.2.2",
+                    "intro_shown_install_id": "install-2",
+                    "initial_benchmark_completed": true
+                }}"#
+            );
+
+            let parsed: Settings = serde_json::from_str(&v022_json).expect("v0.2.2 settings json");
+            assert_eq!(parsed.strategy_id, StrategyId::Alt4);
+            assert_eq!(parsed.driver_mode, DriverMode::Extended);
+            assert!(parsed.auto_connect);
+            assert!(parsed.game_filter);
+            assert!(!parsed.use_youtube_hostlist);
+            assert_eq!(parsed.onboarding_completed_version.as_deref(), Some("0.2.2"));
+            assert_eq!(parsed.intro_shown_install_id.as_deref(), Some("install-2"));
+            assert!(parsed.initial_benchmark_completed);
+
+            let reserialized = serde_json::to_string(&parsed).expect("serialize settings");
+            assert!(
+                !reserialized.contains("discord_voice_flowseal"),
+                "removed field must not be re-serialized"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_deserialize_rejects_arbitrary_unknown_fields() {
+        let bad_json = r#"{"strategy_id":"preset2","unknown_flag":true}"#;
+        assert!(serde_json::from_str::<Settings>(bad_json).is_err());
     }
 
     #[test]
@@ -351,15 +441,14 @@ mod tests {
             start_minimized: false,
             game_filter: true,
             use_youtube_hostlist: true,
-            discord_voice_flowseal: true,
             onboarding_completed_version: Some("0.2.2".to_string()),
             intro_shown_install_id: Some("install-2".to_string()),
             initial_benchmark_completed: true,
         };
 
         let json = serde_json::to_string(&original).expect("serialize settings");
+        assert!(!json.contains("discord_voice_flowseal"));
         let decoded: Settings = serde_json::from_str(&json).expect("deserialize settings");
         assert_eq!(decoded, original);
-        assert!(decoded.discord_voice_flowseal);
     }
 }

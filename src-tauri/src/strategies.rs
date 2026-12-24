@@ -100,7 +100,6 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
     let include_quic = !matches!(settings.driver_mode, DriverMode::Tcp);
     let include_udp_extended =
         matches!(settings.driver_mode, DriverMode::Extended) || settings.game_filter;
-    let use_flowseal_discord_voice = settings.discord_voice_flowseal;
 
     let lua_lib = engine_file_arg(engine_dir, &["lua", "zapret-lib.lua"]);
     let lua_antidpi = engine_file_arg(engine_dir, &["lua", "zapret-antidpi.lua"]);
@@ -110,16 +109,11 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
         engine_file_arg(engine_dir, &["files", "tls_clienthello_www_google_com.bin"]);
     let hostlist_youtube = engine_file_arg(engine_dir, &["files", "list-youtube.txt"]);
 
-    let mut args = vec![if use_flowseal_discord_voice {
-        "--wf-tcp-out=80,443,2053,2083,2087,2096,8443".to_string()
-    } else {
-        "--wf-tcp-out=80,443".to_string()
-    }];
-
-    // Независимое явное исключение для Discord Voice · Flowseal, включая базовый TCP-режим.
-    if use_flowseal_discord_voice {
-        args.push("--wf-udp-out=19294-19344,50000-50100".to_string());
-    }
+    // Профиль Discord Voice · Flowseal встроен всегда, включая базовый TCP-режим.
+    let mut args = vec![
+        "--wf-tcp-out=80,443,2053,2083,2087,2096,8443".to_string(),
+        "--wf-udp-out=19294-19344,50000-50100".to_string(),
+    ];
 
     args.push(format!("--lua-init=@{lua_lib}"));
     args.push(format!("--lua-init=@{lua_antidpi}"));
@@ -129,25 +123,10 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
         args.push(format!("--blob=quic_google:@{blob_quic_google}"));
     }
 
-    if use_flowseal_discord_voice {
-        args.push(format!("--blob=ACTIVE_DISCORD:@{blob_active_discord}"));
-        args.push(format!("--blob=tls_google:@{blob_tls_google}"));
-    }
+    args.push(format!("--blob=ACTIVE_DISCORD:@{blob_active_discord}"));
+    args.push(format!("--blob=tls_google:@{blob_tls_google}"));
 
     if include_udp_extended {
-        if !use_flowseal_discord_voice {
-            args.push(format!(
-                "--wf-raw-part=@{}",
-                engine_file_arg(
-                    engine_dir,
-                    &["windivert.filter", "windivert_part.discord_media.txt"]
-                )
-            ));
-            args.push(format!(
-                "--wf-raw-part=@{}",
-                engine_file_arg(engine_dir, &["windivert.filter", "windivert_part.stun.txt"])
-            ));
-        }
         args.push(format!(
             "--wf-raw-part=@{}",
             engine_file_arg(
@@ -245,46 +224,31 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
         ));
     }
 
-    // 5. Discord Voice · Flowseal (независим от driver_mode, game_filter, YouTube hostlist и ALT)
-    if use_flowseal_discord_voice {
-        // 5a. Discord Voice (Flowseal)
-        args.push("--new".to_string());
-        args.push("--filter-udp=19294-19344,50000-50100".to_string());
-        args.push("--filter-l7=discord,stun".to_string());
-        args.push("--payload=discord_ip_discovery,stun".to_string());
-        args.push("--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6".to_string());
+    // 5. Discord Voice · Flowseal (встроен всегда, независимо от driver_mode, game_filter, YouTube hostlist и ALT)
+    // 5a. Discord Voice (Flowseal)
+    args.push("--new".to_string());
+    args.push("--filter-udp=19294-19344,50000-50100".to_string());
+    args.push("--filter-l7=discord,stun".to_string());
+    args.push("--payload=discord_ip_discovery,stun".to_string());
+    args.push("--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6".to_string());
 
-        // 5b. Discord Media (Flowseal)
-        args.push("--new".to_string());
-        args.push("--filter-tcp=2053,2083,2087,2096,8443".to_string());
-        args.push("--hostlist-domains=discord.media".to_string());
-        args.push("--payload=tls_client_hello".to_string());
-        args.push(
-            "--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google".to_string(),
-        );
-    }
+    // 5b. Discord Media (Flowseal)
+    args.push("--new".to_string());
+    args.push("--filter-tcp=2053,2083,2087,2096,8443".to_string());
+    args.push("--hostlist-domains=discord.media".to_string());
+    args.push("--payload=tls_client_hello".to_string());
+    args.push(
+        "--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google".to_string(),
+    );
 
-    // 6. WireGuard / штатный UDP-профиль (только при Extended или game_filter)
+    // 6. WireGuard (только при Extended или game_filter, без дублирования Discord Voice / STUN)
     if include_udp_extended {
-        if use_flowseal_discord_voice {
-            // WireGuard отдельно, без дублирования Discord Voice / STUN
-            args.push("--new".to_string());
-            args.push("--filter-l7=wireguard".to_string());
-            args.push("--payload=wireguard_initiation,wireguard_cookie".to_string());
-            args.push(
-                "--lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=2".to_string(),
-            );
-        } else {
-            args.push("--new".to_string());
-            args.push("--filter-l7=wireguard,stun,discord".to_string());
-            args.push(
-                "--payload=wireguard_initiation,wireguard_cookie,stun,discord_ip_discovery"
-                    .to_string(),
-            );
-            args.push(
-                "--lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=2".to_string(),
-            );
-        }
+        args.push("--new".to_string());
+        args.push("--filter-l7=wireguard".to_string());
+        args.push("--payload=wireguard_initiation,wireguard_cookie".to_string());
+        args.push(
+            "--lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=2".to_string(),
+        );
     }
 
     args
@@ -388,7 +352,6 @@ mod tests {
         DiscordVoiceFlowseal,
         DiscordMediaFlowseal,
         WireGuardOnly,
-        LegacyUdpCombined,
     }
 
     fn split_global_and_profiles(args: &[String]) -> (&[String], Vec<&[String]>) {
@@ -524,41 +487,37 @@ mod tests {
             .as_slice()
         {
             ProfileKind::WireGuardOnly
-        } else if profile
-            == [
-                "--filter-l7=wireguard,stun,discord",
-                "--payload=wireguard_initiation,wireguard_cookie,stun,discord_ip_discovery",
-                "--lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=2",
-            ]
-            .as_slice()
-        {
-            ProfileKind::LegacyUdpCombined
         } else {
             panic!("unexpected profile for {strategy:?}: {profile:?}");
         }
     }
 
     #[test]
-    fn preset2_extended_matches_official_example_sections() {
+    fn preset2_extended_matches_official_example_sections_with_embedded_flowseal() {
         let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
         let settings = Settings {
             strategy_id: StrategyId::Preset2,
             driver_mode: DriverMode::Extended,
             use_youtube_hostlist: true,
-            discord_voice_flowseal: false,
             ..Settings::default()
         };
 
         let args = build_winws2_args(&dir, &settings);
-        assert_eq!(args[0], "--wf-tcp-out=80,443");
+        assert_eq!(args[0], "--wf-tcp-out=80,443,2053,2083,2087,2096,8443");
+        assert_eq!(args[1], "--wf-udp-out=19294-19344,50000-50100");
         assert!(args.iter().any(|a| a.contains("zapret-lib.lua")));
         assert!(args.iter().any(|a| a.contains("zapret-antidpi.lua")));
         assert!(args.iter().any(|a| a.contains("quic_initial_www_google_com.bin")));
-        assert!(args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
-        assert!(args.iter().any(|a| a.contains("windivert_part.stun.txt")));
+        assert!(args.iter().any(|a| a.contains("ACTIVE_DISCORD_UDP.bin")));
+        assert!(args.iter().any(|a| a.contains("tls_clienthello_www_google_com.bin")));
         assert!(args.iter().any(|a| a.contains("windivert_part.wireguard.txt")));
         assert!(args.iter().any(|a| a.contains("windivert_part.quic_initial_ietf.txt")));
-        assert!(args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
+        assert!(!args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
+        assert!(!args.iter().any(|a| a.contains("windivert_part.stun.txt")));
+        assert!(args.iter().any(|a| a == "--filter-l7=discord,stun"));
+        assert!(args.iter().any(|a| a == "--hostlist-domains=discord.media"));
+        assert!(args.iter().any(|a| a == "--filter-l7=wireguard"));
+        assert!(!args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
         assert!(args
             .iter()
             .any(|a| a == "--lua-desync=fake:blob=fake_default_tls:tcp_md5:repeats=11:tls_mod=rnd,dupsid,sni=www.google.com"));
@@ -568,39 +527,43 @@ mod tests {
     }
 
     #[test]
-    fn tcp_only_mode_omits_quic_and_voice_when_game_filter_and_flowseal_off() {
+    fn tcp_only_mode_omits_quic_and_wireguard_but_keeps_flowseal_discord() {
         let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
         let settings = Settings {
             strategy_id: StrategyId::Alt3,
             driver_mode: DriverMode::Tcp,
             game_filter: false,
             use_youtube_hostlist: false,
-            discord_voice_flowseal: false,
             ..Settings::default()
         };
 
         let args = build_winws2_args(&dir, &settings);
-        assert_eq!(args[0], "--wf-tcp-out=80,443");
-        assert!(!args.iter().any(|a| a.starts_with("--wf-udp-out=")));
+        assert_eq!(args[0], "--wf-tcp-out=80,443,2053,2083,2087,2096,8443");
+        assert_eq!(args[1], "--wf-udp-out=19294-19344,50000-50100");
         assert!(!args.iter().any(|a| a.contains("quic")));
         assert!(!args.iter().any(|a| a.contains("wireguard")));
-        assert!(!args.iter().any(|a| a.contains("discord")));
+        assert!(args.iter().any(|a| a == "--filter-l7=discord,stun"));
+        assert!(args.iter().any(|a| a == "--hostlist-domains=discord.media"));
         assert!(!args.iter().any(|a| a.starts_with("--hostlist=")));
     }
 
     #[test]
-    fn game_filter_enables_udp_voice_in_balanced_mode() {
+    fn game_filter_enables_wireguard_only_in_balanced_mode() {
         let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
         let settings = Settings {
             driver_mode: DriverMode::Balanced,
             game_filter: true,
-            discord_voice_flowseal: false,
             ..Settings::default()
         };
 
         let args = build_winws2_args(&dir, &settings);
-        assert!(args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
-        assert!(args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
+        assert!(args.iter().any(|a| a == "--filter-l7=wireguard"));
+        assert!(args.iter().any(|a| a.contains("windivert_part.wireguard.txt")));
+        assert!(!args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
+        assert!(!args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
+        assert!(!args.iter().any(|a| a.contains("windivert_part.stun.txt")));
+        assert!(args.iter().any(|a| a == "--filter-l7=discord,stun"));
+        assert!(args.iter().any(|a| a == "--hostlist-domains=discord.media"));
     }
 
     #[test]
@@ -609,12 +572,12 @@ mod tests {
         for id in StrategyId::ALL {
             let settings = Settings {
                 strategy_id: id,
-                discord_voice_flowseal: false,
                 ..Settings::default()
             };
             let args = build_winws2_args(&dir, &settings);
             assert!(args.len() >= 15);
-            assert_eq!(args[0], "--wf-tcp-out=80,443");
+            assert_eq!(args[0], "--wf-tcp-out=80,443,2053,2083,2087,2096,8443");
+            assert_eq!(args[1], "--wf-udp-out=19294-19344,50000-50100");
         }
     }
 
@@ -625,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn flowseal_flag_always_adds_discord_groups_without_wireguard_when_udp_disabled() {
+    fn flowseal_discord_groups_always_present_without_wireguard_when_udp_disabled() {
         let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
         let expected_active_blob = format!(
             "--blob=ACTIVE_DISCORD:@{}",
@@ -643,7 +606,6 @@ mod tests {
                     driver_mode,
                     game_filter: false,
                     use_youtube_hostlist: false,
-                    discord_voice_flowseal: true,
                     ..Settings::default()
                 };
 
@@ -696,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn full_144_combinations_matrix_verifies_flag_independence_order_and_uniqueness() {
+    fn full_72_combinations_matrix_verifies_embedded_flowseal_order_and_uniqueness() {
         let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
         let expected_quic_blob = format!(
             "--blob=quic_google:@{}",
@@ -744,313 +706,244 @@ mod tests {
             for driver_mode in driver_modes {
                 for game_filter in [false, true] {
                     for use_youtube_hostlist in [false, true] {
-                        for discord_voice_flowseal in [false, true] {
-                            checked_combinations += 1;
-                            let ctx = format!(
-                                "strategy={strategy_id:?}, mode={driver_mode:?}, game_filter={game_filter}, yt={use_youtube_hostlist}, flowseal={discord_voice_flowseal}"
-                            );
-                            let settings = Settings {
-                                strategy_id,
-                                driver_mode,
-                                game_filter,
-                                use_youtube_hostlist,
-                                discord_voice_flowseal,
-                                ..Settings::default()
-                            };
+                        checked_combinations += 1;
+                        let ctx = format!(
+                            "strategy={strategy_id:?}, mode={driver_mode:?}, game_filter={game_filter}, yt={use_youtube_hostlist}"
+                        );
+                        let settings = Settings {
+                            strategy_id,
+                            driver_mode,
+                            game_filter,
+                            use_youtube_hostlist,
+                            ..Settings::default()
+                        };
 
-                            let args = build_winws2_args(&dir, &settings);
-                            let (global_args, profiles) = split_global_and_profiles(&args);
+                        let args = build_winws2_args(&dir, &settings);
+                        let (global_args, profiles) = split_global_and_profiles(&args);
 
-                            let expect_quic = !matches!(driver_mode, DriverMode::Tcp);
-                            let expect_wireguard =
-                                matches!(driver_mode, DriverMode::Extended) || game_filter;
-                            let expect_legacy_voice = expect_wireguard && !discord_voice_flowseal;
+                        let expect_quic = !matches!(driver_mode, DriverMode::Tcp);
+                        let expect_wireguard =
+                            matches!(driver_mode, DriverMode::Extended) || game_filter;
 
-                            // 1. Отсутствие дублей в глобальных аргументах и профилях
+                        // 1. Отсутствие дублей в глобальных аргументах и профилях
+                        assert!(
+                            !global_args.iter().any(|a| a == "--new"),
+                            "unexpected --new in global args for {ctx}"
+                        );
+                        let mut seen_global = HashSet::new();
+                        for arg in global_args {
                             assert!(
-                                !global_args.iter().any(|a| a == "--new"),
-                                "unexpected --new in global args for {ctx}"
-                            );
-                            let mut seen_global = HashSet::new();
-                            for arg in global_args {
-                                assert!(
-                                    seen_global.insert(arg.as_str()),
-                                    "duplicate global arg `{arg}` for {ctx}"
-                                );
-                            }
-                            assert_eq!(
-                                args.iter().filter(|a| a.starts_with("--wf-tcp-out=")).count(),
-                                1,
-                                "expected single --wf-tcp-out for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().filter(|a| a.starts_with("--wf-udp-out=")).count(),
-                                usize::from(discord_voice_flowseal),
-                                "unexpected --wf-udp-out count for {ctx}"
-                            );
-
-                            let mut seen_profiles: HashSet<&[String]> = HashSet::new();
-                            for (idx, profile) in profiles.iter().enumerate() {
-                                assert!(!profile.is_empty(), "empty profile #{idx} for {ctx}");
-                                let mut seen_in_profile = HashSet::new();
-                                for arg in *profile {
-                                    assert!(
-                                        seen_in_profile.insert(arg.as_str()),
-                                        "duplicate arg `{arg}` in profile #{idx} for {ctx}"
-                                    );
-                                }
-                                assert!(
-                                    seen_profiles.insert(*profile),
-                                    "duplicate profile block #{idx} for {ctx}"
-                                );
-                            }
-
-                            // 2. Глобальные аргументы: TCP/UDP out, blobs, WinDivert raw parts
-                            if discord_voice_flowseal {
-                                assert_eq!(
-                                    args[0],
-                                    "--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
-                                    "wrong --wf-tcp-out for {ctx}"
-                                );
-                                assert_eq!(
-                                    args[1], "--wf-udp-out=19294-19344,50000-50100",
-                                    "wrong --wf-udp-out for {ctx}"
-                                );
-                            } else {
-                                assert_eq!(
-                                    args[0], "--wf-tcp-out=80,443",
-                                    "wrong --wf-tcp-out for {ctx}"
-                                );
-                            }
-
-                            assert_eq!(
-                                global_args.contains(&expected_quic_blob),
-                                expect_quic,
-                                "quic blob mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                global_args.contains(&expected_active_blob),
-                                discord_voice_flowseal,
-                                "ACTIVE_DISCORD blob mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                global_args.contains(&expected_tls_blob),
-                                discord_voice_flowseal,
-                                "tls_google blob mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                global_args.contains(&expected_quic_raw),
-                                expect_quic,
-                                "quic raw-part mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                global_args.contains(&expected_wg_raw),
-                                expect_wireguard,
-                                "wireguard raw-part mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                global_args.contains(&expected_legacy_discord_raw),
-                                expect_legacy_voice,
-                                "legacy discord_media raw-part mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                global_args.contains(&expected_legacy_stun_raw),
-                                expect_legacy_voice,
-                                "legacy stun raw-part mismatch for {ctx}"
-                            );
-
-                            // 3. Строгий порядок и состав всех профилей (HTTP / YouTube / TLS / QUIC / Discord / WireGuard)
-                            let actual_order: Vec<ProfileKind> = profiles
-                                .iter()
-                                .map(|p| classify_profile(p, strategy_id, &expected_hostlist_arg))
-                                .collect();
-
-                            let mut expected_order = vec![ProfileKind::Http];
-                            if use_youtube_hostlist {
-                                expected_order.push(ProfileKind::TlsYoutube);
-                            }
-                            expected_order.push(ProfileKind::TlsGeneral);
-                            if expect_quic {
-                                if use_youtube_hostlist {
-                                    expected_order.push(ProfileKind::QuicYoutube);
-                                }
-                                expected_order.push(ProfileKind::QuicGeneral);
-                            }
-                            if discord_voice_flowseal {
-                                expected_order.push(ProfileKind::DiscordVoiceFlowseal);
-                                expected_order.push(ProfileKind::DiscordMediaFlowseal);
-                            }
-                            if expect_wireguard {
-                                if discord_voice_flowseal {
-                                    expected_order.push(ProfileKind::WireGuardOnly);
-                                } else {
-                                    expected_order.push(ProfileKind::LegacyUdpCombined);
-                                }
-                            }
-
-                            assert_eq!(
-                                actual_order, expected_order,
-                                "profile order/composition mismatch for {ctx}"
-                            );
-
-                            // 4. Явные проверки отсутствия лишних аргументов по доменам
-                            let expected_hostlist_count = if use_youtube_hostlist {
-                                1 + usize::from(expect_quic)
-                            } else {
-                                0
-                            };
-                            assert_eq!(
-                                args.iter()
-                                    .filter(|a| a.as_str() == expected_hostlist_arg)
-                                    .count(),
-                                expected_hostlist_count,
-                                "YouTube hostlist count mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().any(|a| a.contains("quic")),
-                                expect_quic,
-                                "QUIC presence mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().any(|a| a.contains("wireguard")),
-                                expect_wireguard,
-                                "WireGuard presence mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().any(|a| a == "--hostlist-domains=discord.media"),
-                                discord_voice_flowseal,
-                                "Discord Media presence mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().any(|a| a == "--filter-l7=discord,stun"),
-                                discord_voice_flowseal,
-                                "Discord Voice Flowseal presence mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"),
-                                expect_legacy_voice,
-                                "Legacy combined UDP profile presence mismatch for {ctx}"
-                            );
-                            assert_eq!(
-                                args.iter().any(|a| a == "--filter-l7=wireguard"),
-                                expect_wireguard && discord_voice_flowseal,
-                                "Separate WireGuard profile presence mismatch for {ctx}"
+                                seen_global.insert(arg.as_str()),
+                                "duplicate global arg `{arg}` for {ctx}"
                             );
                         }
+                        assert_eq!(
+                            args.iter().filter(|a| a.starts_with("--wf-tcp-out=")).count(),
+                            1,
+                            "expected single --wf-tcp-out for {ctx}"
+                        );
+                        assert_eq!(
+                            args.iter().filter(|a| a.starts_with("--wf-udp-out=")).count(),
+                            1,
+                            "expected single --wf-udp-out for {ctx}"
+                        );
+
+                        let mut seen_profiles: HashSet<&[String]> = HashSet::new();
+                        for (idx, profile) in profiles.iter().enumerate() {
+                            assert!(!profile.is_empty(), "empty profile #{idx} for {ctx}");
+                            let mut seen_in_profile = HashSet::new();
+                            for arg in *profile {
+                                assert!(
+                                    seen_in_profile.insert(arg.as_str()),
+                                    "duplicate arg `{arg}` in profile #{idx} for {ctx}"
+                                );
+                            }
+                            assert!(
+                                seen_profiles.insert(*profile),
+                                "duplicate profile block #{idx} for {ctx}"
+                            );
+                        }
+
+                        // 2. Глобальные аргументы: TCP/UDP out, blobs, WinDivert raw parts
+                        assert_eq!(
+                            args[0],
+                            "--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
+                            "wrong --wf-tcp-out for {ctx}"
+                        );
+                        assert_eq!(
+                            args[1], "--wf-udp-out=19294-19344,50000-50100",
+                            "wrong --wf-udp-out for {ctx}"
+                        );
+
+                        assert_eq!(
+                            global_args.contains(&expected_quic_blob),
+                            expect_quic,
+                            "quic blob mismatch for {ctx}"
+                        );
+                        assert!(
+                            global_args.contains(&expected_active_blob),
+                            "missing ACTIVE_DISCORD blob for {ctx}"
+                        );
+                        assert!(
+                            global_args.contains(&expected_tls_blob),
+                            "missing tls_google blob for {ctx}"
+                        );
+                        assert_eq!(
+                            global_args.contains(&expected_quic_raw),
+                            expect_quic,
+                            "quic raw-part mismatch for {ctx}"
+                        );
+                        assert_eq!(
+                            global_args.contains(&expected_wg_raw),
+                            expect_wireguard,
+                            "wireguard raw-part mismatch for {ctx}"
+                        );
+                        assert!(
+                            !global_args.contains(&expected_legacy_discord_raw),
+                            "unexpected legacy discord_media raw-part for {ctx}"
+                        );
+                        assert!(
+                            !global_args.contains(&expected_legacy_stun_raw),
+                            "unexpected legacy stun raw-part for {ctx}"
+                        );
+
+                        // 3. Строгий порядок и состав всех профилей (HTTP / YouTube / TLS / QUIC / Discord / WireGuard)
+                        let actual_order: Vec<ProfileKind> = profiles
+                            .iter()
+                            .map(|p| classify_profile(p, strategy_id, &expected_hostlist_arg))
+                            .collect();
+
+                        let mut expected_order = vec![ProfileKind::Http];
+                        if use_youtube_hostlist {
+                            expected_order.push(ProfileKind::TlsYoutube);
+                        }
+                        expected_order.push(ProfileKind::TlsGeneral);
+                        if expect_quic {
+                            if use_youtube_hostlist {
+                                expected_order.push(ProfileKind::QuicYoutube);
+                            }
+                            expected_order.push(ProfileKind::QuicGeneral);
+                        }
+                        expected_order.push(ProfileKind::DiscordVoiceFlowseal);
+                        expected_order.push(ProfileKind::DiscordMediaFlowseal);
+                        if expect_wireguard {
+                            expected_order.push(ProfileKind::WireGuardOnly);
+                        }
+
+                        assert_eq!(
+                            actual_order, expected_order,
+                            "profile order/composition mismatch for {ctx}"
+                        );
+
+                        // 4. Явные проверки отсутствия лишних аргументов по доменам
+                        let expected_hostlist_count = if use_youtube_hostlist {
+                            1 + usize::from(expect_quic)
+                        } else {
+                            0
+                        };
+                        assert_eq!(
+                            args.iter()
+                                .filter(|a| a.as_str() == expected_hostlist_arg)
+                                .count(),
+                            expected_hostlist_count,
+                            "YouTube hostlist count mismatch for {ctx}"
+                        );
+                        assert_eq!(
+                            args.iter().any(|a| a.contains("quic")),
+                            expect_quic,
+                            "QUIC presence mismatch for {ctx}"
+                        );
+                        assert_eq!(
+                            args.iter().any(|a| a.contains("wireguard")),
+                            expect_wireguard,
+                            "WireGuard presence mismatch for {ctx}"
+                        );
+                        assert!(
+                            args.iter().any(|a| a == "--hostlist-domains=discord.media"),
+                            "missing Discord Media profile for {ctx}"
+                        );
+                        assert!(
+                            args.iter().any(|a| a == "--filter-l7=discord,stun"),
+                            "missing Discord Voice Flowseal profile for {ctx}"
+                        );
+                        assert!(
+                            !args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"),
+                            "unexpected legacy combined UDP profile for {ctx}"
+                        );
+                        assert_eq!(
+                            args.iter().any(|a| a == "--filter-l7=wireguard"),
+                            expect_wireguard,
+                            "Separate WireGuard profile presence mismatch for {ctx}"
+                        );
                     }
                 }
             }
         }
 
-        assert_eq!(checked_combinations, 144);
+        assert_eq!(checked_combinations, 72);
 
         // 5. Парные проверки независимости флагов на всех базовых комбинациях
         for strategy_id in StrategyId::ALL {
             for driver_mode in driver_modes {
+                // Переключение use_youtube_hostlist не меняет глобальные аргументы и не затрагивает Discord/WireGuard
                 for game_filter in [false, true] {
-                    for use_youtube_hostlist in [false, true] {
-                        let base = Settings {
+                    let without_yt = build_winws2_args(
+                        &dir,
+                        &Settings {
                             strategy_id,
                             driver_mode,
                             game_filter,
-                            use_youtube_hostlist,
-                            discord_voice_flowseal: false,
+                            use_youtube_hostlist: false,
                             ..Settings::default()
-                        };
-                        let with_flowseal = Settings {
-                            discord_voice_flowseal: true,
-                            ..base.clone()
-                        };
-
-                        let legacy_args = build_winws2_args(&dir, &base);
-                        let flowseal_args = build_winws2_args(&dir, &with_flowseal);
-                        let (_, legacy_profiles) = split_global_and_profiles(&legacy_args);
-                        let (_, flowseal_profiles) = split_global_and_profiles(&flowseal_args);
-
-                        let expect_quic = !matches!(driver_mode, DriverMode::Tcp);
-                        let core_count = 2
-                            + usize::from(use_youtube_hostlist)
-                            + if expect_quic {
-                                1 + usize::from(use_youtube_hostlist)
-                            } else {
-                                0
-                            };
-
-                        // Включение discord_voice_flowseal не меняет HTTP/TLS/YouTube/QUIC профили
-                        assert_eq!(
-                            &flowseal_profiles[..core_count],
-                            &legacy_profiles[..core_count]
-                        );
-                    }
-                }
-
-                // Переключение use_youtube_hostlist не меняет глобальные аргументы и не затрагивает Discord/WireGuard
-                for game_filter in [false, true] {
-                    for discord_voice_flowseal in [false, true] {
-                        let without_yt = build_winws2_args(
-                            &dir,
-                            &Settings {
-                                strategy_id,
-                                driver_mode,
-                                game_filter,
-                                use_youtube_hostlist: false,
-                                discord_voice_flowseal,
-                                ..Settings::default()
-                            },
-                        );
-                        let with_yt = build_winws2_args(
-                            &dir,
-                            &Settings {
-                                strategy_id,
-                                driver_mode,
-                                game_filter,
-                                use_youtube_hostlist: true,
-                                discord_voice_flowseal,
-                                ..Settings::default()
-                            },
-                        );
-                        let (g_no_yt, p_no_yt) = split_global_and_profiles(&without_yt);
-                        let (g_yt, p_yt) = split_global_and_profiles(&with_yt);
-                        assert_eq!(g_no_yt, g_yt);
-                        let filtered_yt: Vec<&[String]> = p_yt
-                            .into_iter()
-                            .filter(|p| !p.contains(&expected_hostlist_arg))
-                            .collect();
-                        assert_eq!(filtered_yt, p_no_yt);
-                    }
+                        },
+                    );
+                    let with_yt = build_winws2_args(
+                        &dir,
+                        &Settings {
+                            strategy_id,
+                            driver_mode,
+                            game_filter,
+                            use_youtube_hostlist: true,
+                            ..Settings::default()
+                        },
+                    );
+                    let (g_no_yt, p_no_yt) = split_global_and_profiles(&without_yt);
+                    let (g_yt, p_yt) = split_global_and_profiles(&with_yt);
+                    assert_eq!(g_no_yt, g_yt);
+                    let filtered_yt: Vec<&[String]> = p_yt
+                        .into_iter()
+                        .filter(|p| !p.contains(&expected_hostlist_arg))
+                        .collect();
+                    assert_eq!(filtered_yt, p_no_yt);
                 }
             }
 
             // В Extended game_filter не создаёт дублей (результат идентичен при false и true)
             for use_youtube_hostlist in [false, true] {
-                for discord_voice_flowseal in [false, true] {
-                    let ext_gf_off = build_winws2_args(
-                        &dir,
-                        &Settings {
-                            strategy_id,
-                            driver_mode: DriverMode::Extended,
-                            game_filter: false,
-                            use_youtube_hostlist,
-                            discord_voice_flowseal,
-                            ..Settings::default()
-                        },
-                    );
-                    let ext_gf_on = build_winws2_args(
-                        &dir,
-                        &Settings {
-                            strategy_id,
-                            driver_mode: DriverMode::Extended,
-                            game_filter: true,
-                            use_youtube_hostlist,
-                            discord_voice_flowseal,
-                            ..Settings::default()
-                        },
-                    );
-                    assert_eq!(ext_gf_off, ext_gf_on);
-                }
+                let ext_gf_off = build_winws2_args(
+                    &dir,
+                    &Settings {
+                        strategy_id,
+                        driver_mode: DriverMode::Extended,
+                        game_filter: false,
+                        use_youtube_hostlist,
+                        ..Settings::default()
+                    },
+                );
+                let ext_gf_on = build_winws2_args(
+                    &dir,
+                    &Settings {
+                        strategy_id,
+                        driver_mode: DriverMode::Extended,
+                        game_filter: true,
+                        use_youtube_hostlist,
+                        ..Settings::default()
+                    },
+                );
+                assert_eq!(ext_gf_off, ext_gf_on);
             }
 
-            // В Balanced/Tcp при flowseal=true переключение game_filter добавляет ровно WireGuard в конец,
+            // В Balanced/Tcp переключение game_filter добавляет ровно WireGuard в конец,
             // не затрагивая HTTP/TLS/QUIC и Discord Voice/Media
             for driver_mode in [DriverMode::Balanced, DriverMode::Tcp] {
                 for use_youtube_hostlist in [false, true] {
@@ -1061,7 +954,6 @@ mod tests {
                             driver_mode,
                             game_filter: false,
                             use_youtube_hostlist,
-                            discord_voice_flowseal: true,
                             ..Settings::default()
                         },
                     );
@@ -1072,7 +964,6 @@ mod tests {
                             driver_mode,
                             game_filter: true,
                             use_youtube_hostlist,
-                            discord_voice_flowseal: true,
                             ..Settings::default()
                         },
                     );
@@ -1091,7 +982,7 @@ mod tests {
                 }
             }
 
-            // Переключение Balanced <-> Tcp при flowseal=true убирает только QUIC,
+            // Переключение Balanced <-> Tcp убирает только QUIC,
             // полностью сохраняя Discord Voice/Media и состояние WireGuard
             for game_filter in [false, true] {
                 for use_youtube_hostlist in [false, true] {
@@ -1102,7 +993,6 @@ mod tests {
                             driver_mode: DriverMode::Balanced,
                             game_filter,
                             use_youtube_hostlist,
-                            discord_voice_flowseal: true,
                             ..Settings::default()
                         },
                     );
@@ -1113,7 +1003,6 @@ mod tests {
                             driver_mode: DriverMode::Tcp,
                             game_filter,
                             use_youtube_hostlist,
-                            discord_voice_flowseal: true,
                             ..Settings::default()
                         },
                     );

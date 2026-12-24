@@ -20,6 +20,8 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 DefaultDirName={autopf}\{#MyAppName}
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
@@ -73,12 +75,30 @@ const
   NOX_FLAG_OPEN_REPARSE = $00200000;
   NOX_ERR_SHARING = 32;
   NOX_ERR_LOCK = 33;
+  NOX_PROCESS_TERMINATE = $0001;
+  NOX_PROCESS_QUERY_LIMITED = $1000;
+  NOX_SYNCHRONIZE = $00100000;
+  NOX_UNINSTALL_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F5E3B4A-9B3E-4A3F-9E27-39E5A14E8C01}_is1';
+
+var
+  IsExistingInstall: Boolean;
+  InstalledVersion: string;
 
 function WinCreateFile(lpFileName: string; dwDesiredAccess, dwShareMode: DWORD;
   lpSecurityAttributes: THandle; dwCreationDisposition, dwFlagsAndAttributes: DWORD;
   hTemplateFile: THandle): THandle; external 'CreateFileW@kernel32.dll stdcall';
-function WinCloseHandle(hObject: THandle): LongBool; external 'CloseHandle@kernel32.dll stdcall';
+function WinCloseHandle(hObject: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
 function WinGetTickCount: DWORD; external 'GetTickCount@kernel32.dll stdcall';
+function WinEnumProcesses(lpidProcess: AnsiString; cb: DWORD; var lpcbNeeded: DWORD): BOOL;
+  external 'K32EnumProcesses@kernel32.dll stdcall';
+function WinOpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WinQueryFullProcessImageName(hProcess: THandle; dwFlags: DWORD; lpExeName: string;
+  var lpdwSize: DWORD): BOOL; external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function WinTerminateProcess(hProcess: THandle; uExitCode: UINT): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function WinWaitForSingleObject(hHandle: THandle; dwMilliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
 
 function IsInsideProgramFiles(const DirPath: string): Boolean;
 var
@@ -87,6 +107,29 @@ begin
   NormDir := Lowercase(RemoveBackslashUnlessRoot(ExpandFileName(DirPath)));
   NormPf := Lowercase(RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{autopf}'))));
   Result := Copy(NormDir, 1, Length(NormPf) + 1) = NormPf + '\';
+end;
+
+procedure DetectExistingInstall();
+var
+  RegVersion, RegDir, DefaultExe: string;
+begin
+  IsExistingInstall := False;
+  InstalledVersion := '';
+
+  if RegQueryStringValue(HKEY_LOCAL_MACHINE, NOX_UNINSTALL_KEY, 'DisplayVersion', RegVersion) then begin
+    IsExistingInstall := True;
+    InstalledVersion := Trim(RegVersion);
+  end;
+
+  if RegQueryStringValue(HKEY_LOCAL_MACHINE, NOX_UNINSTALL_KEY, 'InstallLocation', RegDir) then begin
+    RegDir := Trim(RegDir);
+    if (RegDir <> '') and FileExists(AddBackslash(RegDir) + '{#MyAppExeName}') then
+      IsExistingInstall := True;
+  end;
+
+  DefaultExe := ExpandConstant('{autopf}\{#MyAppName}\{#MyAppExeName}');
+  if FileExists(DefaultExe) then
+    IsExistingInstall := True;
 end;
 
 function IsExeBusy(const ExePath: string): Boolean;
@@ -105,15 +148,108 @@ begin
   WinCloseHandle(H);
 end;
 
-function EnsureNoxNotBusy(const ExePath: string; IsUninstall: Boolean): Boolean;
+function IsAppFilesBusy(const AppDir: string; var BusyPath: string): Boolean;
+var
+  BaseDir, Candidate: string;
+begin
+  Result := False;
+  BusyPath := '';
+  BaseDir := AddBackslash(AppDir);
+
+  Candidate := BaseDir + '{#MyAppExeName}';
+  if IsExeBusy(Candidate) then begin
+    BusyPath := Candidate;
+    Result := True;
+    Exit;
+  end;
+
+  Candidate := BaseDir + 'engine\winws2.exe';
+  if IsExeBusy(Candidate) then begin
+    BusyPath := Candidate;
+    Result := True;
+    Exit;
+  end;
+
+  Candidate := BaseDir + 'engine\WinDivert.dll';
+  if IsExeBusy(Candidate) then begin
+    BusyPath := Candidate;
+    Result := True;
+    Exit;
+  end;
+
+  Candidate := BaseDir + 'engine\WinDivert64.sys';
+  if IsExeBusy(Candidate) then begin
+    BusyPath := Candidate;
+    Result := True;
+    Exit;
+  end;
+end;
+
+procedure StopProcessByExactPath(const TargetExePath: string);
+var
+  TargetLower, ExeBuf, ProcPath: string;
+  Buf: AnsiString;
+  Needed, Count, I, Offset, Pid, Size: DWORD;
+  H: THandle;
+begin
+  TargetLower := Lowercase(ExpandFileName(TargetExePath));
+  SetLength(Buf, 2048 * 4);
+  Needed := 0;
+  if not WinEnumProcesses(Buf, 2048 * 4, Needed) then Exit;
+
+  Count := Needed div 4;
+  if Count > 2048 then Count := 2048;
+
+  for I := 0 to Count - 1 do begin
+    Offset := I * 4;
+    Pid := DWORD(Ord(Buf[Offset + 1])) or
+      (DWORD(Ord(Buf[Offset + 2])) shl 8) or
+      (DWORD(Ord(Buf[Offset + 3])) shl 16) or
+      (DWORD(Ord(Buf[Offset + 4])) shl 24);
+    if Pid <= 4 then Continue;
+
+    H := WinOpenProcess(NOX_PROCESS_QUERY_LIMITED or NOX_PROCESS_TERMINATE or NOX_SYNCHRONIZE, False, Pid);
+    if H = 0 then Continue;
+    try
+      ExeBuf := StringOfChar(#0, 1024);
+      Size := 1024;
+      if WinQueryFullProcessImageName(H, 0, ExeBuf, Size) then begin
+        if Size > 0 then begin
+          ProcPath := Lowercase(ExpandFileName(Copy(ExeBuf, 1, Integer(Size))));
+          if ProcPath = TargetLower then begin
+            WinTerminateProcess(H, 0);
+            WinWaitForSingleObject(H, 3000);
+          end;
+        end;
+      end;
+    finally
+      WinCloseHandle(H);
+    end;
+  end;
+end;
+
+function StopAndEnsureNoxNotBusy(const AppDir: string; IsUninstall: Boolean): Boolean;
 var
   SilentMode: Boolean;
+  BusyPath: string;
+  Attempt: Integer;
 begin
   Result := True;
   if IsUninstall then SilentMode := UninstallSilent else SilentMode := WizardSilent;
-  while IsExeBusy(ExePath) do begin
+
+  while IsAppFilesBusy(AppDir, BusyPath) do begin
+    StopProcessByExactPath(AddBackslash(AppDir) + '{#MyAppExeName}');
+    StopProcessByExactPath(AddBackslash(AppDir) + 'engine\winws2.exe');
+
+    for Attempt := 1 to 25 do begin
+      if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
+      Sleep(200);
+    end;
+
+    if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
     if SilentMode then begin Result := False; Exit; end;
-    if MsgBox('Файл ' + ExePath + ' занят процессом Nox.' + #13#10 + #13#10 +
+
+    if MsgBox('Файл ' + BusyPath + ' всё ещё занят процессом Nox.' + #13#10 + #13#10 +
       'Закройте Nox через системный трей (пункт «Выход») и нажмите «Повтор».',
       mbConfirmation, MB_RETRYCANCEL) = IDCANCEL then begin
       Result := False;
@@ -124,7 +260,48 @@ end;
 
 function InitializeSetup(): Boolean;
 begin
-  Result := EnsureNoxNotBusy(ExpandConstant('{autopf}\{#MyAppName}\{#MyAppExeName}'), False);
+  DetectExistingInstall();
+  Result := True;
+end;
+
+procedure InitializeWizard();
+begin
+  if not IsExistingInstall then Exit;
+
+  WizardForm.Caption := 'Обновление {#MyAppName} {#MyAppVersion}';
+  if InstalledVersion = '{#MyAppVersion}' then begin
+    WizardForm.WelcomeLabel1.Caption := 'Обновление / переустановка {#MyAppName} {#MyAppVersion}';
+    WizardForm.WelcomeLabel2.Caption :=
+      'На этом компьютере уже установлен {#MyAppName} ' + InstalledVersion + '.' + #13#10 + #13#10 +
+      'Мастер автоматически закроет запущенный {#MyAppName}, обновит файлы программы и сохранит все ваши настройки и стратегию ALT.';
+  end else if InstalledVersion <> '' then begin
+    WizardForm.WelcomeLabel1.Caption := 'Обновление {#MyAppName} до версии {#MyAppVersion}';
+    WizardForm.WelcomeLabel2.Caption :=
+      'Обнаружена установленная версия {#MyAppName} ' + InstalledVersion + '.' + #13#10 + #13#10 +
+      'Мастер автоматически закроет запущенный {#MyAppName}, обновит файлы программы до {#MyAppVersion} и сохранит все ваши настройки и стратегию ALT.';
+  end else begin
+    WizardForm.WelcomeLabel1.Caption := 'Обновление {#MyAppName} до версии {#MyAppVersion}';
+    WizardForm.WelcomeLabel2.Caption :=
+      'Обнаружена установленная копия {#MyAppName}.' + #13#10 + #13#10 +
+      'Мастер автоматически закроет запущенный {#MyAppName}, обновит файлы программы и сохранит все ваши настройки и стратегию ALT.';
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := IsExistingInstall and (PageID = wpLicense);
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if not IsExistingInstall then Exit;
+
+  if CurPageID = wpReady then
+    WizardForm.NextButton.Caption := 'Обновить'
+  else if CurPageID = wpFinished then begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Обновление {#MyAppName} завершено';
+    WizardForm.FinishedLabel.Caption := '{#MyAppName} обновлён до версии {#MyAppVersion}. Ваши настройки сохранены.';
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): string;
@@ -137,8 +314,8 @@ begin
     Result := 'Установка Nox разрешена только внутри Program Files (' + ExpandConstant('{autopf}') + ').';
     Exit;
   end;
-  if not EnsureNoxNotBusy(AddBackslash(AppDir) + '{#MyAppExeName}', False) then
-    Result := 'Установка отменена: закройте Nox через системный трей и повторите попытку.';
+  if not StopAndEnsureNoxNotBusy(AppDir, False) then
+    Result := 'Обновление отменено: не удалось освободить файлы Nox. Закройте программу через системный трей и повторите попытку.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -158,7 +335,7 @@ end;
 
 function InitializeUninstall(): Boolean;
 begin
-  Result := EnsureNoxNotBusy(ExpandConstant('{app}\{#MyAppExeName}'), True);
+  Result := StopAndEnsureNoxNotBusy(ExpandConstant('{app}'), True);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

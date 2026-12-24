@@ -223,10 +223,7 @@ pub fn compute_should_show_intro(
 /// Возвращает `true`, если изменение данного флага влияет на аргументы `winws2.exe`
 /// (требует блокировки во время теста ALT и перезапуска активного процесса).
 fn setting_flag_affects_engine(flag_name: &str) -> bool {
-    matches!(
-        flag_name,
-        "game_filter" | "discord_voice_flowseal" | "use_youtube_hostlist"
-    )
+    matches!(flag_name, "game_filter" | "use_youtube_hostlist")
 }
 
 /// Применяет булевый флаг настройки к копии `Settings` и возвращает человекочитаемое имя.
@@ -238,11 +235,7 @@ fn apply_setting_flag(
     match flag_name {
         "game_filter" => {
             settings.game_filter = value;
-            Ok("Фильтр Discord / STUN / WireGuard")
-        }
-        "discord_voice_flowseal" => {
-            settings.discord_voice_flowseal = value;
-            Ok("Discord Voice · Flowseal")
+            Ok("Фильтр WireGuard (UDP)")
         }
         "use_youtube_hostlist" => {
             settings.use_youtube_hostlist = value;
@@ -2046,26 +2039,28 @@ mod tests {
     }
 
     #[test]
-    fn discord_voice_flowseal_flag_affects_engine_and_updates_settings() {
+    fn engine_affecting_flags_update_settings_and_reject_unknown() {
         assert!(setting_flag_affects_engine("game_filter"));
-        assert!(setting_flag_affects_engine("discord_voice_flowseal"));
         assert!(setting_flag_affects_engine("use_youtube_hostlist"));
+        assert!(!setting_flag_affects_engine("discord_voice_flowseal"));
         assert!(!setting_flag_affects_engine("auto_connect"));
         assert!(!setting_flag_affects_engine("minimize_to_tray"));
         assert!(!setting_flag_affects_engine("start_minimized"));
 
         let mut settings = Settings::default();
-        assert!(!settings.discord_voice_flowseal);
+        assert!(!settings.game_filter);
+        assert!(settings.use_youtube_hostlist);
 
-        let label = apply_setting_flag(&mut settings, "discord_voice_flowseal", true)
-            .expect("flag should apply");
-        assert_eq!(label, "Discord Voice · Flowseal");
-        assert!(settings.discord_voice_flowseal);
+        let game_label =
+            apply_setting_flag(&mut settings, "game_filter", true).expect("game_filter should apply");
+        assert_eq!(game_label, "Фильтр WireGuard (UDP)");
+        assert!(settings.game_filter);
 
-        apply_setting_flag(&mut settings, "discord_voice_flowseal", false)
-            .expect("flag should turn off");
-        assert!(!settings.discord_voice_flowseal);
+        apply_setting_flag(&mut settings, "use_youtube_hostlist", false)
+            .expect("use_youtube_hostlist should turn off");
+        assert!(!settings.use_youtube_hostlist);
 
+        assert!(apply_setting_flag(&mut settings, "discord_voice_flowseal", true).is_err());
         assert!(apply_setting_flag(&mut settings, "unknown_flag", true).is_err());
     }
 
@@ -2191,6 +2186,5 @@ mod tests {
         assert_eq!(settings.driver_mode, DriverMode::Extended);
         assert!(settings.game_filter);
         assert!(!settings.use_youtube_hostlist);
-        assert!(!settings.discord_voice_flowseal);
     }
 }

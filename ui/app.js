@@ -287,7 +287,7 @@
       const key = row.dataset.setting;
       if (key === "game_filter") {
         row.disabled = engineLocked || extendedMode;
-      } else if (key === "discord_voice_flowseal" || key === "use_youtube_hostlist") {
+      } else if (key === "use_youtube_hostlist") {
         row.disabled = engineLocked;
       }
     });
@@ -339,9 +339,6 @@
 
     const strat = getStrategy(snap.settings.strategy_id);
     const driverLabel = DRIVER_LABELS[snap.settings.driver_mode] || DRIVER_LABELS.balanced;
-    const activeModeLabel = snap.settings.discord_voice_flowseal
-      ? `${driverLabel} · Discord Voice`
-      : driverLabel;
     if (snap.benchmark_running) {
       state.benchmarkStarting = false;
     }
@@ -383,7 +380,7 @@
     } else if (snap.status === "active") {
       els.mainSwitch.setAttribute("aria-label", "Остановить обход zapret2");
       els.statusHeadline.textContent = "Обход активен";
-      els.statusMeta.textContent = `${strat.name} · ${activeModeLabel}`;
+      els.statusMeta.textContent = `${strat.name} · ${driverLabel}`;
       els.metricPid.textContent = snap.pid ? `PID ${snap.pid}` : "активен";
       els.engineStatusText.textContent = snap.pid ? `winws2 · PID ${snap.pid}` : "winws2 · активен";
     } else {
@@ -425,14 +422,14 @@
     } else {
       els.quickGameFilterDesc.textContent = snap.settings.game_filter
         ? "Активен · UDP"
-        : "Discord / STUN / WG";
+        : "WireGuard · UDP";
       els.quickGameFilter.removeAttribute("title");
     }
 
     if (els.settingGameFilterHint) {
       els.settingGameFilterHint.textContent = extendedMode
         ? "Всегда включён в режиме перехвата «Полный»"
-        : "Штатные windivert_part для голосовых и UDP-протоколов";
+        : "Дополнительный UDP-фильтр WireGuard (голос Discord встроен)";
     }
 
     els.settingRows.forEach((row) => {
@@ -444,9 +441,6 @@
         } else {
           row.removeAttribute("title");
         }
-      } else if (key === "discord_voice_flowseal") {
-        row.setAttribute("aria-checked", String(Boolean(snap.settings.discord_voice_flowseal)));
-        row.title = "Свой UDP для звонков, даже в режиме «Только TCP»";
       } else if (key in snap.settings) {
         row.setAttribute("aria-checked", String(Boolean(snap.settings[key])));
       }
@@ -1530,7 +1524,6 @@
     }
     const affectsEngine =
       key === "game_filter" ||
-      key === "discord_voice_flowseal" ||
       key === "use_youtube_hostlist";
     if (affectsEngine && (state.busy || state.benchmarkRunning || state.benchmarkStarting)) {
       return;
