@@ -138,6 +138,7 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        let _ = app.emit("nox://window-shown", ());
     }
     let state = app.state::<AppState>();
     let snap = state.snapshot();

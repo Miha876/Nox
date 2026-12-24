@@ -105,6 +105,8 @@ pub struct Settings {
     pub game_filter: bool,
     pub use_youtube_hostlist: bool,
     pub onboarding_completed_version: Option<String>,
+    pub intro_shown_install_id: Option<String>,
+    pub initial_benchmark_completed: bool,
 }
 
 impl Default for Settings {
@@ -118,6 +120,8 @@ impl Default for Settings {
             game_filter: false,
             use_youtube_hostlist: true,
             onboarding_completed_version: None,
+            intro_shown_install_id: None,
+            initial_benchmark_completed: false,
         }
     }
 }
@@ -262,6 +266,14 @@ pub struct UpdateInfo {
     pub release_url: String,
 }
 
+/// Состояние видимости и фокуса главного окна для надёжного показа стартовой заставки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct WindowDisplayState {
+    pub visible: bool,
+    pub minimized: bool,
+    pub focused: bool,
+}
+
 /// Полный снимок состояния приложения для синхронизации UI.
 #[derive(Clone, Debug, Serialize)]
 pub struct StateSnapshot {
@@ -279,6 +291,7 @@ pub struct StateSnapshot {
     pub app_version: String,
     pub bundle_commit: String,
     pub benchmark_running: bool,
-    pub should_run_first_launch_flow: bool,
+    pub should_show_intro: bool,
+    pub should_run_initial_benchmark: bool,
     pub has_benchmark_report: bool,
 }

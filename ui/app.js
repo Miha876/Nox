@@ -6,6 +6,9 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
+  const DEFAULT_APP_VERSION = "0.2.1";
+  const INTRO_DURATION_MS = 2600;
+
   const DRIVER_LABELS = {
     balanced: "TCP 80,443 + QUIC",
     tcp: "Только TCP 80,443",
@@ -20,20 +23,30 @@
     logFilter: "all",
     unreadLogs: false,
     busy: false,
+    autostartBusy: false,
     benchmarkRunning: false,
+    benchmarkStarting: false,
     benchmarkFirstRun: false,
     benchmarkCancelling: false,
     benchmarkOverlayOpen: false,
     lastReport: null,
     expandedStrategies: new Set(),
+    introPending: false,
+    introRunBenchmarkAfter: false,
     introActive: false,
+    introMode: null,
     introSkipped: false,
+    introRunToken: 0,
+    pendingNavigation: null,
     pendingUpdate: null,
     updateDismissed: false
   };
 
   let uptimeInterval = null;
   let introTimer = null;
+  let introFocusWatchInterval = null;
+  let introCheckInFlight = false;
+  let introCheckQueued = false;
 
   const els = {
     stage: document.getElementById("stage"),
@@ -79,6 +92,7 @@
     settingRows: Array.from(document.querySelectorAll("[data-setting]")),
     driverBtns: Array.from(document.querySelectorAll("[data-driver]")),
     btnSettingsBenchmark: document.getElementById("btnSettingsBenchmark"),
+    btnReplayIntro: document.getElementById("btnReplayIntro"),
     btnVerifyIntegrity: document.getElementById("btnVerifyIntegrity"),
     btnResetSettings: document.getElementById("btnResetSettings"),
     logConsole: document.getElementById("logConsole"),
@@ -91,6 +105,7 @@
     btnCancelAutostart: document.getElementById("btnCancelAutostart"),
     btnConfirmAutostart: document.getElementById("btnConfirmAutostart"),
     introOverlay: document.getElementById("introOverlay"),
+    introSub: document.getElementById("introSub"),
     btnSkipIntro: document.getElementById("btnSkipIntro"),
     benchmarkOverlay: document.getElementById("benchmarkOverlay"),
     benchmarkTitle: document.getElementById("benchmarkTitle"),
@@ -217,37 +232,91 @@
     uptimeInterval = setInterval(updateTimer, 1000);
   }
 
+  function isDrawerOpen() {
+    return els.strategyDrawer.classList.contains("is-open");
+  }
+
+  function isAboutPopoverOpen() {
+    return els.aboutPopover.classList.contains("is-open");
+  }
+
+  function isAutostartModalOpen() {
+    return els.autostartModalBackdrop.classList.contains("is-open");
+  }
+
+  function isUpdateModalOpen() {
+    return els.updateModalBackdrop.classList.contains("is-open");
+  }
+
+  function syncControlDisabledStates() {
+    const isBench = Boolean(state.benchmarkRunning || state.benchmarkStarting);
+    const engineLocked = isBench || state.busy;
+
+    els.mainSwitch.disabled = engineLocked;
+    els.openStrategyDrawer.disabled = engineLocked;
+    els.quickGameFilter.disabled = engineLocked;
+    els.btnSettingsBenchmark.disabled = engineLocked;
+    els.btnDrawerRunBenchmark.disabled = engineLocked;
+    els.btnResetSettings.disabled = engineLocked;
+    if (els.btnReplayIntro) {
+      els.btnReplayIntro.disabled = isBench || state.introActive;
+    }
+    els.btnRetestBenchmark.disabled = engineLocked;
+    els.quickAutostart.disabled = state.autostartBusy;
+    els.settingAutostart.disabled = state.autostartBusy;
+
+    els.driverBtns.forEach((btn) => {
+      btn.disabled = engineLocked;
+    });
+    els.settingRows.forEach((row) => {
+      const key = row.dataset.setting;
+      if (key === "game_filter" || key === "use_youtube_hostlist") {
+        row.disabled = engineLocked;
+      }
+    });
+    els.strategyList.querySelectorAll(".strategy-option").forEach((btn) => {
+      btn.disabled = engineLocked;
+    });
+    els.benchResultsList.querySelectorAll(".bench-apply-mini").forEach((btn) => {
+      btn.disabled = engineLocked;
+    });
+  }
+
+  function syncBenchmarkApplyLabels() {
+    const activeId = state.snapshot && state.snapshot.settings
+      ? state.snapshot.settings.strategy_id
+      : null;
+    els.benchResultsList.querySelectorAll(".bench-apply-mini").forEach((btn) => {
+      const isCurrent = activeId && btn.dataset.strategyId === activeId;
+      btn.textContent = isCurrent ? "Выбрано" : "Применить";
+    });
+  }
+
   function renderSnapshot(snap) {
+    if (!snap || !snap.settings) return;
     state.snapshot = snap;
-    if (!snap) return;
 
     const strat = getStrategy(snap.settings.strategy_id);
     const driverLabel = DRIVER_LABELS[snap.settings.driver_mode] || DRIVER_LABELS.balanced;
-    const isBench = Boolean(snap.benchmark_running);
-    state.benchmarkRunning = isBench;
+    if (snap.benchmark_running) {
+      state.benchmarkStarting = false;
+    }
+    const isBench = Boolean(snap.benchmark_running || state.benchmarkStarting);
+    state.benchmarkRunning = Boolean(snap.benchmark_running);
+
+    if (state.introPending) {
+      if (!snap.should_show_intro) {
+        disarmPendingIntro();
+      } else {
+        state.introRunBenchmarkAfter = Boolean(snap.should_run_initial_benchmark);
+      }
+    }
 
     els.stage.dataset.state = isBench ? "connecting" : snap.status;
     els.mainSwitch.setAttribute(
       "aria-pressed",
       String(!isBench && (snap.status === "active" || snap.status === "connecting"))
     );
-
-    // Блокируем конфликтующие кнопки на время тестирования стратегий ALT
-    els.mainSwitch.disabled = isBench || state.busy;
-    els.openStrategyDrawer.disabled = isBench;
-    els.quickGameFilter.disabled = isBench;
-    els.btnSettingsBenchmark.disabled = isBench;
-    els.btnDrawerRunBenchmark.disabled = isBench;
-    els.btnResetSettings.disabled = isBench;
-    els.driverBtns.forEach((btn) => {
-      btn.disabled = isBench;
-    });
-    els.settingRows.forEach((row) => {
-      const key = row.dataset.setting;
-      if (key === "game_filter" || key === "use_youtube_hostlist") {
-        row.disabled = isBench;
-      }
-    });
 
     if (isBench) {
       els.mainSwitch.setAttribute("aria-label", "Идёт тестирование стратегий ALT");
@@ -289,6 +358,7 @@
     els.activeStrategyName.textContent = strat.name;
     els.activeStrategyDesc.textContent = strat.desc;
     renderStrategyList();
+    syncBenchmarkApplyLabels();
 
     const hasReport = Boolean(
       (state.lastReport && state.lastReport.results && state.lastReport.results.length > 0) ||
@@ -320,8 +390,12 @@
     });
 
     // About & integrity metadata
+    const appVer = snap.app_version || DEFAULT_APP_VERSION;
     const shortCommit = (snap.bundle_commit || "").slice(0, 10);
-    els.aboutBtn.textContent = `v${snap.app_version || "0.2.0"}`;
+    els.aboutBtn.textContent = `v${appVer}`;
+    if (els.introSub) {
+      els.introSub.textContent = `v${appVer} · графит и фиолетовый свет`;
+    }
     els.aboutCommit.textContent = shortCommit || "12ca9245f2";
     els.aboutIntegrity.textContent = snap.integrity_ok ? "SHA-256 OK" : "Ошибка проверки";
     els.aboutUac.textContent = snap.is_elevated ? "Администратор" : "Ограниченные";
@@ -329,6 +403,8 @@
       ? "SHA-256: подтверждено"
       : "SHA-256: требуется проверка";
     els.footerBundleLabel.textContent = `zapret2 · ${shortCommit || "bol-van"}`;
+
+    syncControlDisabledStates();
   }
 
   function renderStrategyList() {
@@ -463,42 +539,74 @@
   }
 
   function openDrawer() {
+    if (state.benchmarkRunning || state.benchmarkStarting || state.busy || state.introActive || state.introPending) {
+      return;
+    }
+    toggleAboutPopover(false);
+    closeAutostartModal();
+    closeUpdateModal(false);
     renderStrategyList();
+    els.strategyDrawer.inert = false;
+    els.strategyDrawer.removeAttribute("inert");
+    els.strategyDrawer.setAttribute("aria-hidden", "false");
     els.drawerBackdrop.classList.add("is-open");
     els.strategyDrawer.classList.add("is-open");
   }
 
-  function closeDrawer() {
+  function closeDrawer(deferUpdateModal = false) {
+    if (!isDrawerOpen()) return;
+    const activeEl = document.activeElement;
+    if (activeEl && els.strategyDrawer.contains(activeEl)) {
+      if (els.openStrategyDrawer && !els.openStrategyDrawer.disabled) {
+        els.openStrategyDrawer.focus();
+      }
+      if (els.strategyDrawer.contains(document.activeElement) && typeof activeEl.blur === "function") {
+        activeEl.blur();
+      }
+    }
+    els.strategyDrawer.inert = true;
+    els.strategyDrawer.setAttribute("inert", "");
+    els.strategyDrawer.setAttribute("aria-hidden", "true");
     els.drawerBackdrop.classList.remove("is-open");
     els.strategyDrawer.classList.remove("is-open");
+    if (!deferUpdateModal) {
+      maybeShowUpdateModal();
+    }
   }
 
   function toggleAboutPopover(forceState) {
     const next = typeof forceState === "boolean"
       ? forceState
       : !els.aboutPopover.classList.contains("is-open");
+    if (next && (state.introActive || state.introPending)) {
+      return;
+    }
     els.aboutPopover.classList.toggle("is-open", next);
     els.aboutBtn.setAttribute("aria-expanded", String(next));
   }
 
   function openAutostartModal() {
+    if (state.introActive || state.introPending || state.autostartBusy) return;
+    toggleAboutPopover(false);
+    closeDrawer(true);
+    closeUpdateModal(false);
     els.autostartModalBackdrop.classList.add("is-open");
   }
 
-  function closeAutostartModal() {
+  function closeAutostartModal(deferUpdateModal = false) {
+    if (!isAutostartModalOpen()) return;
     els.autostartModalBackdrop.classList.remove("is-open");
-  }
-
-  function prefersReducedMotion() {
-    return Boolean(
-      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    );
+    if (!deferUpdateModal) {
+      maybeShowUpdateModal();
+    }
   }
 
   /* ================= INTRO & BENCHMARK UI ================= */
   function openBenchmarkOverlay(mode) {
-    closeDrawer();
+    closeDrawer(true);
     toggleAboutPopover(false);
+    closeAutostartModal(true);
+    closeUpdateModal(false);
     state.benchmarkOverlayOpen = true;
     els.benchmarkOverlay.classList.add("is-open");
     els.benchmarkOverlay.setAttribute("aria-hidden", "false");
@@ -524,7 +632,7 @@
   }
 
   function closeBenchmarkOverlay() {
-    if (state.benchmarkRunning) return;
+    if (state.benchmarkRunning || state.benchmarkStarting) return;
     state.benchmarkOverlayOpen = false;
     els.benchmarkOverlay.classList.remove("is-open");
     els.benchmarkOverlay.setAttribute("aria-hidden", "true");
@@ -604,6 +712,7 @@
   function renderBenchmarkReport(report) {
     state.lastReport = report;
     state.benchmarkRunning = false;
+    state.benchmarkStarting = false;
     state.benchmarkCancelling = false;
     state.expandedStrategies.clear();
 
@@ -739,7 +848,12 @@
       const applyBtn = document.createElement("button");
       applyBtn.type = "button";
       applyBtn.className = "bench-apply-mini";
-      applyBtn.textContent = "Применить";
+      applyBtn.dataset.strategyId = item.strategy_id;
+      const activeId = state.snapshot && state.snapshot.settings
+        ? state.snapshot.settings.strategy_id
+        : null;
+      applyBtn.textContent = activeId === item.strategy_id ? "Выбрано" : "Применить";
+      applyBtn.disabled = Boolean(state.busy || state.benchmarkRunning || state.benchmarkStarting);
       applyBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         await handleSelectStrategy(item.strategy_id);
@@ -820,13 +934,15 @@
     });
 
     els.benchResultsList.appendChild(frag);
+    syncControlDisabledStates();
   }
 
   async function startAltBenchmark(isFirstRun) {
-    if (state.benchmarkRunning) return;
+    if (state.benchmarkRunning || state.benchmarkStarting || state.busy) return;
     state.benchmarkFirstRun = Boolean(isFirstRun);
     state.benchmarkCancelling = false;
-    state.benchmarkRunning = true;
+    state.benchmarkStarting = true;
+    syncControlDisabledStates();
 
     els.benchCurrentStrat.textContent = "ALT";
     els.benchStepBadge.textContent = "1 / 6";
@@ -844,15 +960,19 @@
 
     try {
       await callBackend("start_alt_benchmark", { isFirstRun: Boolean(isFirstRun) });
+      state.benchmarkStarting = false;
+      syncControlDisabledStates();
     } catch (err) {
+      state.benchmarkStarting = false;
       state.benchmarkRunning = false;
+      syncControlDisabledStates();
       closeBenchmarkOverlay();
       showToast("Не удалось запустить тест ALT", String(err), true);
     }
   }
 
   async function handleCancelBenchmark() {
-    if (!state.benchmarkRunning || state.benchmarkCancelling) return;
+    if ((!state.benchmarkRunning && !state.benchmarkStarting) || state.benchmarkCancelling) return;
     state.benchmarkCancelling = true;
     els.btnCancelBenchmark.disabled = true;
     els.btnCancelBenchmark.textContent = "Отмена…";
@@ -860,45 +980,333 @@
     try {
       await callBackend("cancel_alt_benchmark");
     } catch (err) {
+      state.benchmarkCancelling = false;
+      els.btnCancelBenchmark.disabled = false;
+      els.btnCancelBenchmark.textContent = state.benchmarkFirstRun
+        ? "Пропустить и отменить"
+        : "Отменить тест";
       showToast("Ошибка отмены теста", String(err), true);
     }
   }
 
-  function runFirstLaunchIntroAndBenchmark() {
-    state.introActive = true;
+  function applyPendingNavigation() {
+    if (state.pendingNavigation && state.pendingNavigation in els.views) {
+      const target = state.pendingNavigation;
+      state.pendingNavigation = null;
+      switchView(target);
+    }
+  }
+
+  function waitForPaintFrames() {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+  }
+
+  async function getWindowDisplayState() {
+    try {
+      const winState = await callBackend("get_window_display_state");
+      if (winState && typeof winState.visible === "boolean") {
+        return winState;
+      }
+    } catch (_) {}
+    return {
+      visible: document.visibilityState === "visible",
+      minimized: false,
+      focused: document.hasFocus()
+    };
+  }
+
+  async function isWindowVisibleNow() {
+    if (document.visibilityState !== "visible") {
+      return false;
+    }
+    const st = await getWindowDisplayState();
+    return Boolean(st.visible && !st.minimized);
+  }
+
+  async function isWindowDisplayReady() {
+    if (document.visibilityState !== "visible") {
+      return false;
+    }
+    const st = await getWindowDisplayState();
+    return Boolean(st.visible && !st.minimized && (st.focused || document.hasFocus()));
+  }
+
+  function stopIntroFocusWatch() {
+    if (introFocusWatchInterval !== null) {
+      clearInterval(introFocusWatchInterval);
+      introFocusWatchInterval = null;
+    }
+  }
+
+  function startIntroFocusWatch() {
+    if (introFocusWatchInterval !== null) return;
+    introFocusWatchInterval = setInterval(() => {
+      if (!state.introPending || state.introActive) {
+        stopIntroFocusWatch();
+        return;
+      }
+      tryStartPendingIntro();
+    }, 150);
+  }
+
+  function disarmPendingIntro() {
+    stopIntroFocusWatch();
+    state.introPending = false;
+    if (!state.introActive) {
+      els.introOverlay.classList.remove("is-armed", "is-open");
+      els.introOverlay.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  function armPendingIntro(snap) {
+    state.introPending = true;
+    state.introRunBenchmarkAfter = Boolean(snap && snap.should_run_initial_benchmark);
     state.introSkipped = false;
-    els.introOverlay.classList.add("is-open");
+
+    const appVer = (snap && snap.app_version) || DEFAULT_APP_VERSION;
+    if (els.introSub) {
+      els.introSub.textContent = `v${appVer} · графит и фиолетовый свет`;
+    }
+    els.btnSkipIntro.textContent = state.introRunBenchmarkAfter
+      ? "Пропустить подбор"
+      : "Пропустить";
+
+    els.introOverlay.classList.remove("is-open");
+    els.introOverlay.classList.add("is-armed");
     els.introOverlay.setAttribute("aria-hidden", "false");
 
-    const dwellMs = prefersReducedMotion() ? 260 : 1250;
+    tryStartPendingIntro();
+  }
+
+  async function tryStartPendingIntro() {
+    if (!state.introPending || state.introActive) return;
+    if (introCheckInFlight) {
+      introCheckQueued = true;
+      return;
+    }
+    introCheckInFlight = true;
+    try {
+      const st = await getWindowDisplayState();
+      if (!state.introPending || state.introActive) return;
+
+      const visible = Boolean(st.visible && !st.minimized && document.visibilityState === "visible");
+      if (!visible) {
+        stopIntroFocusWatch();
+        return;
+      }
+
+      const focused = Boolean(st.focused || document.hasFocus());
+      if (!focused) {
+        startIntroFocusWatch();
+        return;
+      }
+
+      stopIntroFocusWatch();
+      await startIntroOverlay("install", state.introRunBenchmarkAfter);
+    } finally {
+      introCheckInFlight = false;
+      if (introCheckQueued && state.introPending && !state.introActive) {
+        introCheckQueued = false;
+        tryStartPendingIntro();
+      } else {
+        introCheckQueued = false;
+      }
+    }
+  }
+
+  async function startIntroOverlay(mode, runBenchmarkAfter) {
+    if (mode === "replay" && (state.benchmarkRunning || state.benchmarkStarting || state.introActive)) {
+      return;
+    }
+
+    closeDrawer(true);
+    toggleAboutPopover(false);
+    closeAutostartModal(true);
+    closeUpdateModal(false);
+
     clearTimeout(introTimer);
+    introTimer = null;
+    stopIntroFocusWatch();
+
+    const token = ++state.introRunToken;
+    state.introPending = false;
+    state.introActive = true;
+    state.introMode = mode;
+    state.introRunBenchmarkAfter = Boolean(runBenchmarkAfter);
+    state.introSkipped = false;
+    syncControlDisabledStates();
+
+    const appVer = (state.snapshot && state.snapshot.app_version) || DEFAULT_APP_VERSION;
+    if (els.introSub) {
+      els.introSub.textContent = `v${appVer} · графит и фиолетовый свет`;
+    }
+    if (mode === "replay") {
+      els.btnSkipIntro.textContent = "Закрыть";
+    } else if (state.introRunBenchmarkAfter) {
+      els.btnSkipIntro.textContent = "Пропустить подбор";
+    } else {
+      els.btnSkipIntro.textContent = "Пропустить";
+    }
+
+    // Сбрасываем класс is-open и принудительно пересчитываем layout,
+    // чтобы повторный просмотр и первый показ всегда стартовали с 0-го кадра.
+    els.introOverlay.classList.remove("is-open");
+    els.introOverlay.classList.add("is-armed");
+    els.introOverlay.setAttribute("aria-hidden", "false");
+    void els.introOverlay.offsetWidth;
+
+    await waitForPaintFrames();
+    if (token !== state.introRunToken || !state.introActive || state.introSkipped) {
+      return;
+    }
+
+    if (mode === "install") {
+      const stillReady = await isWindowDisplayReady();
+      if (token !== state.introRunToken || !state.introActive || state.introSkipped) {
+        return;
+      }
+      if (!stillReady) {
+        state.introActive = false;
+        state.introMode = null;
+        state.introPending = true;
+        els.introOverlay.classList.remove("is-open");
+        syncControlDisabledStates();
+        if (await isWindowVisibleNow()) {
+          startIntroFocusWatch();
+        }
+        return;
+      }
+    }
+
+    els.introOverlay.classList.add("is-open");
+
+    // Дожидаемся кадра отрисовки самой заставки до запуска таймера >= 2.4 с
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    if (token !== state.introRunToken || !state.introActive || state.introSkipped) {
+      return;
+    }
+
+    // Единая длительность (>= 2.4 с) и для обычной анимации, и для prefers-reduced-motion
     introTimer = setTimeout(() => {
-      if (!state.introActive || state.introSkipped) return;
-      state.introActive = false;
-      els.introOverlay.classList.remove("is-open");
-      els.introOverlay.setAttribute("aria-hidden", "true");
-      startAltBenchmark(true);
-    }, dwellMs);
+      finishIntroOverlay(token);
+    }, INTRO_DURATION_MS);
+  }
+
+  async function finishIntroOverlay(token) {
+    if (token !== state.introRunToken || !state.introActive || state.introSkipped) {
+      return;
+    }
+
+    const mode = state.introMode;
+    const shouldBenchmark = state.introRunBenchmarkAfter;
+
+    if (mode === "install") {
+      const visibleNow = await isWindowVisibleNow();
+      if (token !== state.introRunToken || !state.introActive || state.introSkipped) {
+        return;
+      }
+      if (!visibleNow) {
+        // Окно скрыли в трей до завершения заставки — покажем её заново при открытии, без теста в фоне
+        state.introActive = false;
+        state.introMode = null;
+        state.introPending = true;
+        els.introOverlay.classList.remove("is-open");
+        els.introOverlay.classList.add("is-armed");
+        syncControlDisabledStates();
+        return;
+      }
+    }
+
+    state.introActive = false;
+    state.introMode = null;
+    els.introOverlay.classList.remove("is-open", "is-armed");
+    els.introOverlay.setAttribute("aria-hidden", "true");
+    syncControlDisabledStates();
+
+    if (mode === "replay") {
+      applyPendingNavigation();
+      maybeShowUpdateModal();
+      return;
+    }
+
+    try {
+      const snap = await callBackend("mark_intro_shown");
+      renderSnapshot(snap);
+    } catch (_) {}
+
+    if (shouldBenchmark) {
+      const canRun = state.snapshot ? Boolean(state.snapshot.should_run_initial_benchmark) : true;
+      if (canRun && (await isWindowVisibleNow())) {
+        startAltBenchmark(true);
+        return;
+      }
+    }
+
+    applyPendingNavigation();
+    maybeShowUpdateModal();
   }
 
   async function handleSkipIntro() {
+    const mode = state.introMode;
+    const wasPending = state.introPending && !state.introActive;
+    const shouldBenchmark = state.introRunBenchmarkAfter;
+
     clearTimeout(introTimer);
+    introTimer = null;
+    stopIntroFocusWatch();
+
+    state.introRunToken += 1;
     state.introSkipped = true;
     state.introActive = false;
-    els.introOverlay.classList.remove("is-open");
+    state.introPending = false;
+    state.introMode = null;
+
+    els.introOverlay.classList.remove("is-open", "is-armed");
     els.introOverlay.setAttribute("aria-hidden", "true");
-    try {
-      const snap = await callBackend("skip_first_launch_onboarding");
-      renderSnapshot(snap);
-    } catch (_) {}
+    syncControlDisabledStates();
+
+    if (mode === "replay") {
+      applyPendingNavigation();
+      maybeShowUpdateModal();
+      return;
+    }
+
+    if (mode === "install" || wasPending) {
+      try {
+        const cmd = shouldBenchmark ? "skip_first_launch_onboarding" : "mark_intro_shown";
+        const snap = await callBackend(cmd);
+        renderSnapshot(snap);
+      } catch (_) {}
+    }
+
+    applyPendingNavigation();
     maybeShowUpdateModal();
+  }
+
+  function handleReplayIntro() {
+    startIntroOverlay("replay", false);
   }
 
   /* ================= UPDATE NOTIFICATION MODAL ================= */
   function maybeShowUpdateModal() {
     if (!state.pendingUpdate || state.updateDismissed) return;
-    if (state.introActive || state.benchmarkOverlayOpen || state.benchmarkRunning) return;
+    if (
+      state.introPending ||
+      state.introActive ||
+      state.benchmarkOverlayOpen ||
+      state.benchmarkRunning ||
+      state.benchmarkStarting ||
+      isAutostartModalOpen() ||
+      isDrawerOpen()
+    ) {
+      return;
+    }
 
+    toggleAboutPopover(false);
     const info = state.pendingUpdate;
     els.updateCurrentVer.textContent = `v${info.current_version}`;
     els.updateLatestVer.textContent = `v${info.latest_version}`;
@@ -909,7 +1317,7 @@
   }
 
   function closeUpdateModal(dismiss) {
-    if (dismiss) {
+    if (dismiss && isUpdateModalOpen()) {
       state.updateDismissed = true;
     }
     els.updateModalBackdrop.classList.remove("is-open");
@@ -932,9 +1340,9 @@
   }
 
   async function handleTogglePower() {
-    if (state.busy || state.benchmarkRunning || !state.snapshot) return;
+    if (state.busy || state.benchmarkRunning || state.benchmarkStarting || !state.snapshot) return;
     state.busy = true;
-    els.mainSwitch.disabled = true;
+    syncControlDisabledStates();
     try {
       const isRunning = state.snapshot.status === "active" || state.snapshot.status === "connecting";
       const snap = isRunning
@@ -945,13 +1353,15 @@
       showToast("Ошибка winws2", String(err), true);
     } finally {
       state.busy = false;
-      els.mainSwitch.disabled = state.benchmarkRunning;
+      syncControlDisabledStates();
     }
   }
 
   async function handleSelectStrategy(strategyId) {
-    if (state.benchmarkRunning) return;
-    closeDrawer();
+    if (state.busy || state.benchmarkRunning || state.benchmarkStarting) return;
+    state.busy = true;
+    syncControlDisabledStates();
+    closeDrawer(true);
     try {
       const snap = await callBackend("select_strategy", { strategyId });
       renderSnapshot(snap);
@@ -959,34 +1369,65 @@
       showToast("Стратегия применена", `${strat.name} · ${strat.tag}`);
     } catch (err) {
       showToast("Не удалось сменить стратегию", String(err), true);
+    } finally {
+      state.busy = false;
+      syncControlDisabledStates();
+      maybeShowUpdateModal();
     }
   }
 
   async function handleDriverMode(driverMode) {
-    if (state.benchmarkRunning || !state.snapshot || state.snapshot.settings.driver_mode === driverMode) return;
+    if (
+      state.busy ||
+      state.benchmarkRunning ||
+      state.benchmarkStarting ||
+      !state.snapshot ||
+      state.snapshot.settings.driver_mode === driverMode
+    ) {
+      return;
+    }
+    state.busy = true;
+    syncControlDisabledStates();
     try {
       const snap = await callBackend("set_driver_mode", { driverMode });
       renderSnapshot(snap);
     } catch (err) {
       showToast("Ошибка смены профиля WinDivert", String(err), true);
+    } finally {
+      state.busy = false;
+      syncControlDisabledStates();
     }
   }
 
   async function handleToggleSetting(key) {
     if (!state.snapshot) return;
-    if (state.benchmarkRunning && (key === "game_filter" || key === "use_youtube_hostlist")) return;
+    const affectsEngine = key === "game_filter" || key === "use_youtube_hostlist";
+    if (affectsEngine && (state.busy || state.benchmarkRunning || state.benchmarkStarting)) {
+      return;
+    }
     const nextVal = !Boolean(state.snapshot.settings[key]);
+    if (affectsEngine) {
+      state.busy = true;
+      syncControlDisabledStates();
+    }
     try {
       const snap = await callBackend("update_setting", { key, value: nextVal });
       renderSnapshot(snap);
     } catch (err) {
       showToast("Не удалось сохранить настройку", String(err), true);
+    } finally {
+      if (affectsEngine) {
+        state.busy = false;
+        syncControlDisabledStates();
+      }
     }
   }
 
   async function handleAutostartClick() {
-    if (!state.snapshot) return;
+    if (!state.snapshot || state.autostartBusy) return;
     if (state.snapshot.autostart_enabled) {
+      state.autostartBusy = true;
+      syncControlDisabledStates();
       try {
         const snap = await callBackend("set_autostart", {
           enabled: false,
@@ -996,6 +1437,9 @@
         showToast("Автозагрузка отключена", "Задача NoxAutostart удалена из Планировщика");
       } catch (err) {
         showToast("Ошибка отключения автозагрузки", String(err), true);
+      } finally {
+        state.autostartBusy = false;
+        syncControlDisabledStates();
       }
     } else {
       openAutostartModal();
@@ -1003,7 +1447,10 @@
   }
 
   async function handleConfirmAutostart() {
+    if (state.autostartBusy) return;
+    state.autostartBusy = true;
     els.btnConfirmAutostart.disabled = true;
+    syncControlDisabledStates();
     try {
       const snap = await callBackend("set_autostart", {
         enabled: true,
@@ -1016,7 +1463,9 @@
       closeAutostartModal();
       showToast("Не удалось настроить автозагрузку", String(err), true);
     } finally {
+      state.autostartBusy = false;
       els.btnConfirmAutostart.disabled = false;
+      syncControlDisabledStates();
     }
   }
 
@@ -1044,23 +1493,29 @@
   }
 
   async function handleResetSettings() {
+    if (state.busy || state.benchmarkRunning || state.benchmarkStarting) return;
+    state.busy = true;
+    syncControlDisabledStates();
     try {
       const snap = await callBackend("reset_settings");
       renderSnapshot(snap);
       showToast("Настройки сброшены", "Восстановлен профиль ALT и базовые параметры");
     } catch (err) {
       showToast("Ошибка сброса настроек", String(err), true);
+    } finally {
+      state.busy = false;
+      syncControlDisabledStates();
     }
   }
 
   /* Event Bindings */
   els.mainSwitch.addEventListener("click", handleTogglePower);
   els.openStrategyDrawer.addEventListener("click", openDrawer);
-  els.closeStrategyDrawer.addEventListener("click", closeDrawer);
-  els.drawerBackdrop.addEventListener("click", closeDrawer);
+  els.closeStrategyDrawer.addEventListener("click", () => closeDrawer());
+  els.drawerBackdrop.addEventListener("click", () => closeDrawer());
   els.btnDrawerRunBenchmark.addEventListener("click", () => startAltBenchmark(false));
   els.btnDrawerShowReport.addEventListener("click", async () => {
-    closeDrawer();
+    closeDrawer(true);
     if (state.lastReport) {
       renderBenchmarkReport(state.lastReport);
       return;
@@ -1071,7 +1526,16 @@
     } catch (_) {}
   });
   els.btnSettingsBenchmark.addEventListener("click", () => startAltBenchmark(false));
+  if (els.btnReplayIntro) {
+    els.btnReplayIntro.addEventListener("click", handleReplayIntro);
+  }
   els.btnSkipIntro.addEventListener("click", handleSkipIntro);
+  els.introOverlay.addEventListener("click", (e) => {
+    if (e.target === els.btnSkipIntro || els.btnSkipIntro.contains(e.target)) return;
+    if (state.introPending && !state.introActive) {
+      tryStartPendingIntro();
+    }
+  });
   els.btnCancelBenchmark.addEventListener("click", handleCancelBenchmark);
   els.btnCloseBenchmark.addEventListener("click", closeBenchmarkOverlay);
   els.btnDoneBenchmark.addEventListener("click", closeBenchmarkOverlay);
@@ -1085,7 +1549,7 @@
 
   els.quickAutostart.addEventListener("click", handleAutostartClick);
   els.settingAutostart.addEventListener("click", handleAutostartClick);
-  els.btnCancelAutostart.addEventListener("click", closeAutostartModal);
+  els.btnCancelAutostart.addEventListener("click", () => closeAutostartModal());
   els.btnConfirmAutostart.addEventListener("click", handleConfirmAutostart);
   els.autostartModalBackdrop.addEventListener("click", (e) => {
     if (e.target === els.autostartModalBackdrop) closeAutostartModal();
@@ -1138,6 +1602,8 @@
         () => showToast("Журнал скопирован", `Скопировано строк: ${state.logs.length}`),
         () => showToast("Буфер обмена недоступен", "Не удалось скопировать журнал", true)
       );
+    } else {
+      showToast("Буфер обмена недоступен", "Не удалось скопировать журнал", true);
     }
   });
 
@@ -1171,15 +1637,47 @@
     }
   });
 
+  window.addEventListener("focus", () => {
+    if (state.introPending && !state.introActive) {
+      tryStartPendingIntro();
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.introPending && !state.introActive) {
+      tryStartPendingIntro();
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeDrawer();
-      closeAutostartModal();
-      closeUpdateModal(true);
-      toggleAboutPopover(false);
-      if (state.benchmarkOverlayOpen && !state.benchmarkRunning) {
-        closeBenchmarkOverlay();
+    if (e.key !== "Escape") return;
+    if (state.introActive) {
+      if (state.introMode === "replay") {
+        handleSkipIntro();
       }
+      return;
+    }
+    if (state.introPending) {
+      return;
+    }
+    if (isAutostartModalOpen()) {
+      closeAutostartModal();
+      return;
+    }
+    if (isUpdateModalOpen()) {
+      closeUpdateModal(true);
+      return;
+    }
+    if (isAboutPopoverOpen()) {
+      toggleAboutPopover(false);
+      return;
+    }
+    if (isDrawerOpen()) {
+      closeDrawer();
+      return;
+    }
+    if (state.benchmarkOverlayOpen && !state.benchmarkRunning && !state.benchmarkStarting) {
+      closeBenchmarkOverlay();
     }
   });
 
@@ -1202,14 +1700,37 @@
       });
       await listen("nox://navigate", (event) => {
         if (event.payload && event.payload in els.views) {
+          if (state.introActive || state.introPending) {
+            state.pendingNavigation = event.payload;
+            return;
+          }
           closeDrawer();
-          if (state.benchmarkOverlayOpen && !state.benchmarkRunning) {
+          if (state.benchmarkOverlayOpen && !state.benchmarkRunning && !state.benchmarkStarting) {
             closeBenchmarkOverlay();
           }
           switchView(event.payload);
         }
       });
+      await listen("nox://window-shown", () => {
+        if (state.introPending && !state.introActive) {
+          tryStartPendingIntro();
+        }
+      });
+      await listen("nox://window-focused", () => {
+        if (state.introPending && !state.introActive) {
+          tryStartPendingIntro();
+        }
+      });
       await listen("nox://benchmark-progress", (event) => {
+        if (!event.payload || !event.payload.running) return;
+        if (
+          !state.benchmarkRunning &&
+          !state.benchmarkStarting &&
+          state.benchmarkOverlayOpen &&
+          !els.benchmarkResultsPane.hidden
+        ) {
+          return;
+        }
         renderBenchmarkProgress(event.payload);
       });
       await listen("nox://benchmark-finished", (event) => {
@@ -1242,8 +1763,8 @@
       renderSnapshot(snap);
       renderLogs();
 
-      if (snap && snap.should_run_first_launch_flow) {
-        runFirstLaunchIntroAndBenchmark();
+      if (snap && snap.should_show_intro) {
+        armPendingIntro(snap);
       } else {
         maybeShowUpdateModal();
       }

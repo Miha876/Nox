@@ -1,7 +1,28 @@
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::models::Settings;
+
+/// Имя файла-маркера установки, создаваемого установщиком Inno Setup рядом с `Nox.exe`.
+pub const INSTALL_ID_FILENAME: &str = "nox-install.id";
+
+const MAX_INSTALL_ID_FILE_BYTES: u64 = 1024;
+const MAX_INSTALL_ID_LEN: usize = 256;
+
+static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_SETTINGS_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Результат чтения `settings.json` с признаком наличия сохранённой пользовательской конфигурации.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedSettings {
+    pub settings: Settings,
+    pub warning: Option<String>,
+    pub existed_on_disk: bool,
+}
 
 /// Возвращает каталог локальных данных Nox (`%LOCALAPPDATA%\Nox`).
 pub fn app_data_dir() -> PathBuf {
@@ -24,28 +45,38 @@ pub fn settings_path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
 
-pub fn load_settings() -> (Settings, Option<String>) {
-    load_settings_from(&settings_path())
+pub fn load_settings_state() -> LoadedSettings {
+    load_settings_state_from(&settings_path())
 }
 
-pub fn load_settings_from(path: &Path) -> (Settings, Option<String>) {
+pub fn load_settings_state_from(path: &Path) -> LoadedSettings {
     if !path.is_file() {
-        return (Settings::default(), None);
+        return LoadedSettings {
+            settings: Settings::default(),
+            warning: None,
+            existed_on_disk: false,
+        };
     }
     match fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
-            Ok(cfg) => (cfg, None),
-            Err(e) => (
-                Settings::default(),
-                Some(format!(
+            Ok(cfg) => LoadedSettings {
+                settings: cfg,
+                warning: None,
+                existed_on_disk: true,
+            },
+            Err(e) => LoadedSettings {
+                settings: Settings::default(),
+                warning: Some(format!(
                     "Не удалось прочитать settings.json ({e}); применены параметры по умолчанию"
                 )),
-            ),
+                existed_on_disk: false,
+            },
         },
-        Err(e) => (
-            Settings::default(),
-            Some(format!("Ошибка чтения settings.json: {e}")),
-        ),
+        Err(e) => LoadedSettings {
+            settings: Settings::default(),
+            warning: Some(format!("Ошибка чтения settings.json: {e}")),
+            existed_on_disk: false,
+        },
     }
 }
 
@@ -53,7 +84,43 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
     save_settings_to(&settings_path(), settings)
 }
 
+fn create_unique_temp_file(path: &Path) -> Result<(PathBuf, File), String> {
+    const MAX_ATTEMPTS: usize = 64;
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("settings.json");
+
+    for _ in 0..MAX_ATTEMPTS {
+        let seq = TEMP_SETTINGS_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = path.with_file_name(format!("{file_name}.{pid}.{nanos}.{seq}.tmp"));
+
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => return Ok((tmp_path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!("Не удалось создать временный файл настроек: {e}"));
+            }
+        }
+    }
+
+    Err("Не удалось подобрать уникальное имя временного файла настроек".to_string())
+}
+
 pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), String> {
+    let _guard = SETTINGS_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Не удалось создать каталог настроек: {e}"))?;
@@ -62,32 +129,103 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), String> 
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Ошибка сериализации настроек: {e}"))?;
 
-    let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, json.as_bytes())
-        .map_err(|e| format!("Не удалось записать временный файл настроек: {e}"))?;
+    let (tmp_path, mut tmp_file) = create_unique_temp_file(path)?;
+    let write_res = match tmp_file.write_all(json.as_bytes()) {
+        Ok(()) => tmp_file.sync_all(),
+        Err(e) => Err(e),
+    };
+    drop(tmp_file);
 
-    if path.exists() {
-        let _ = fs::remove_file(path);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Не удалось записать временный файл настроек: {e}"));
     }
-    fs::rename(&tmp_path, path)
-        .map_err(|e| format!("Не удалось сохранить settings.json: {e}"))?;
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Не удалось сохранить settings.json: {e}"));
+    }
     Ok(())
+}
+
+/// Извлекает и валидирует уникальный ASCII-идентификатор установки из содержимого `nox-install.id`.
+/// Убирает BOM (UTF-8 / UTF-16LE / UTF-16BE) и пробельные символы по краям; пустые или не-ASCII
+/// значения безопасно игнорируются (`None`).
+pub fn parse_install_id_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_INSTALL_ID_FILE_BYTES {
+        return None;
+    }
+
+    let decoded = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        std::str::from_utf8(rest).ok()?.to_owned()
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).ok()?
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).ok()?
+    } else {
+        std::str::from_utf8(bytes).ok()?.to_owned()
+    };
+
+    let trimmed = decoded.trim_matches(|c: char| c == '\u{FEFF}' || c.is_whitespace());
+    if trimmed.is_empty() || trimmed.len() > MAX_INSTALL_ID_LEN {
+        return None;
+    }
+
+    if !trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return None;
+    }
+
+    Some(trimmed.to_string())
+}
+
+/// Читает `nox-install.id` из указанного каталога приложения; при отсутствии файла возвращает `None`.
+pub fn read_install_id_from_dir(app_dir: &Path) -> Option<String> {
+    let path = app_dir.join(INSTALL_ID_FILENAME);
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INSTALL_ID_FILE_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    parse_install_id_bytes(&bytes)
+}
+
+/// Читает `{app}\nox-install.id` рядом с `Nox.exe`. Отсутствие файла игнорируется (`None`).
+pub fn read_install_id_near_exe() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    read_install_id_from_dir(dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{DriverMode, StrategyId};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::thread;
 
-    fn temp_settings_file(name: &str) -> PathBuf {
+    fn temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("time")
             .as_nanos();
-        std::env::temp_dir()
-            .join(format!("nox_cfg_{name}_{nanos}"))
-            .join("settings.json")
+        std::env::temp_dir().join(format!("nox_cfg_{name}_{nanos}"))
+    }
+
+    fn temp_settings_file(name: &str) -> PathBuf {
+        temp_dir(name).join("settings.json")
     }
 
     #[test]
@@ -101,13 +239,16 @@ mod tests {
             start_minimized: true,
             game_filter: true,
             use_youtube_hostlist: false,
-            onboarding_completed_version: Some("0.2.0".to_string()),
+            onboarding_completed_version: Some("0.2.1".to_string()),
+            intro_shown_install_id: Some("20261224-9f8e7d6c".to_string()),
+            initial_benchmark_completed: true,
         };
 
         save_settings_to(&path, &cfg).expect("save");
-        let (loaded, warn) = load_settings_from(&path);
-        assert!(warn.is_none());
-        assert_eq!(loaded, cfg);
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none());
+        assert!(loaded.existed_on_disk);
+        assert_eq!(loaded.settings, cfg);
 
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir_all(dir);
@@ -115,7 +256,16 @@ mod tests {
     }
 
     #[test]
-    fn loads_v010_settings_without_onboarding_field() {
+    fn missing_settings_file_returns_defaults_with_existed_false() {
+        let path = temp_settings_file("missing");
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none());
+        assert!(!loaded.existed_on_disk);
+        assert_eq!(loaded.settings, Settings::default());
+    }
+
+    #[test]
+    fn loads_v010_settings_without_onboarding_or_intro_fields() {
         let path = temp_settings_file("compat_v010");
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).expect("mkdir");
@@ -134,11 +284,52 @@ mod tests {
         )
         .expect("write");
 
-        let (loaded, warn) = load_settings_from(&path);
-        assert!(warn.is_none(), "unexpected warning: {warn:?}");
-        assert_eq!(loaded.strategy_id, StrategyId::Alt3);
-        assert!(loaded.auto_connect);
-        assert_eq!(loaded.onboarding_completed_version, None);
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(loaded.existed_on_disk);
+        assert_eq!(loaded.settings.strategy_id, StrategyId::Alt3);
+        assert!(loaded.settings.auto_connect);
+        assert_eq!(loaded.settings.onboarding_completed_version, None);
+        assert_eq!(loaded.settings.intro_shown_install_id, None);
+        assert!(!loaded.settings.initial_benchmark_completed);
+
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn loads_v020_settings_preserving_choice_and_onboarding_version() {
+        let path = temp_settings_file("compat_v020");
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        fs::write(
+            &path,
+            r#"{
+                "strategy_id": "alt5",
+                "driver_mode": "tcp",
+                "auto_connect": false,
+                "minimize_to_tray": true,
+                "start_minimized": false,
+                "game_filter": false,
+                "use_youtube_hostlist": true,
+                "onboarding_completed_version": "0.2.0"
+            }"#,
+        )
+        .expect("write");
+
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(loaded.existed_on_disk);
+        assert_eq!(loaded.settings.strategy_id, StrategyId::Alt5);
+        assert_eq!(loaded.settings.driver_mode, DriverMode::Tcp);
+        assert_eq!(
+            loaded.settings.onboarding_completed_version.as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(loaded.settings.intro_shown_install_id, None);
+        assert!(!loaded.settings.initial_benchmark_completed);
 
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir_all(dir);
@@ -157,11 +348,144 @@ mod tests {
         )
         .expect("write");
 
-        let (loaded, warn) = load_settings_from(&path);
-        assert!(warn.is_some());
-        assert_eq!(loaded, Settings::default());
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_some());
+        assert!(!loaded.existed_on_disk);
+        assert_eq!(loaded.settings, Settings::default());
 
         if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn parses_install_id_with_bom_whitespace_and_rejects_invalid() {
+        assert_eq!(
+            parse_install_id_bytes(b"20261224-ab12cd34\r\n"),
+            Some("20261224-ab12cd34".to_string())
+        );
+
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(b"  install_0.2.1_uuid-99 \t\r\n");
+        assert_eq!(
+            parse_install_id_bytes(&utf8_bom),
+            Some("install_0.2.1_uuid-99".to_string())
+        );
+
+        let mut utf16le = vec![0xFF, 0xFE];
+        for u in "  nox-id-42 \r\n".encode_utf16() {
+            utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(
+            parse_install_id_bytes(&utf16le),
+            Some("nox-id-42".to_string())
+        );
+
+        assert_eq!(parse_install_id_bytes(b""), None);
+        assert_eq!(parse_install_id_bytes(b"\xEF\xBB\xBF   \r\n\t "), None);
+        assert_eq!(parse_install_id_bytes("кириллица".as_bytes()), None);
+        assert_eq!(parse_install_id_bytes(b"line1\nline2"), None);
+        assert_eq!(parse_install_id_bytes(&vec![b'a'; 1025]), None);
+    }
+
+    #[test]
+    fn reads_install_id_from_dir_and_ignores_missing_file() {
+        let dir = temp_dir("install_id");
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        assert_eq!(read_install_id_from_dir(&dir), None);
+
+        let id_path = dir.join(INSTALL_ID_FILENAME);
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(b"  nox-021-reinstall-777  \r\n");
+        fs::write(&id_path, raw).expect("write install id");
+
+        assert_eq!(
+            read_install_id_from_dir(&dir),
+            Some("nox-021-reinstall-777".to_string())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_save_settings_does_not_corrupt_or_collide() {
+        let path = temp_settings_file("concurrent");
+        let mut handles = Vec::new();
+        for idx in 0..8usize {
+            let p = path.clone();
+            handles.push(thread::spawn(move || {
+                let mut cfg = Settings::default();
+                cfg.intro_shown_install_id = Some(format!("install-{idx}"));
+                cfg.initial_benchmark_completed = true;
+                save_settings_to(&p, &cfg).expect("concurrent save must succeed");
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread join");
+        }
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none());
+        assert!(loaded.existed_on_disk);
+        assert!(loaded.settings.initial_benchmark_completed);
+        assert!(loaded.settings.intro_shown_install_id.is_some());
+
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn repeated_save_overwrites_existing_settings_without_leaving_temp_files() {
+        let path = temp_settings_file("overwrite");
+
+        let first = Settings {
+            strategy_id: StrategyId::Alt3,
+            driver_mode: DriverMode::Tcp,
+            auto_connect: false,
+            minimize_to_tray: true,
+            start_minimized: false,
+            game_filter: false,
+            use_youtube_hostlist: true,
+            onboarding_completed_version: Some("0.2.0".to_string()),
+            intro_shown_install_id: Some("install-first".to_string()),
+            initial_benchmark_completed: false,
+        };
+        save_settings_to(&path, &first).expect("first save");
+        let loaded_first = load_settings_state_from(&path);
+        assert!(loaded_first.warning.is_none());
+        assert!(loaded_first.existed_on_disk);
+        assert_eq!(loaded_first.settings, first);
+
+        let second = Settings {
+            strategy_id: StrategyId::Alt5,
+            driver_mode: DriverMode::Extended,
+            auto_connect: true,
+            minimize_to_tray: false,
+            start_minimized: true,
+            game_filter: true,
+            use_youtube_hostlist: false,
+            onboarding_completed_version: Some("0.2.1".to_string()),
+            intro_shown_install_id: Some("install-second".to_string()),
+            initial_benchmark_completed: true,
+        };
+        save_settings_to(&path, &second).expect("second save must replace existing file");
+        let loaded_second = load_settings_state_from(&path);
+        assert!(loaded_second.warning.is_none());
+        assert!(loaded_second.existed_on_disk);
+        assert_eq!(loaded_second.settings, second);
+
+        if let Some(dir) = path.parent() {
+            let leftover_tmps: Vec<_> = fs::read_dir(dir)
+                .expect("read_dir")
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("tmp"))
+                .collect();
+            assert!(
+                leftover_tmps.is_empty(),
+                "leftover temp files found: {:?}",
+                leftover_tmps
+            );
             let _ = fs::remove_dir_all(dir);
         }
     }

@@ -12,12 +12,12 @@ mod tray;
 mod updater;
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 use crate::engine::AppState;
 use crate::models::{
     BenchmarkReport, DriverMode, IntegrityReport, LogEntry, StateSnapshot, StrategyId,
-    StrategyInfo, UpdateInfo,
+    StrategyInfo, UpdateInfo, WindowDisplayState,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -175,6 +175,17 @@ fn cancel_alt_benchmark(app: AppHandle, state: State<'_, AppState>) -> Result<()
 }
 
 #[tauri::command]
+async fn mark_intro_shown(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StateSnapshot, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || st.mark_intro_shown(&app))
+        .await
+        .map_err(|e| format!("Внутренняя ошибка фиксации показа заставки: {e}"))?
+}
+
+#[tauri::command]
 async fn skip_first_launch_onboarding(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -183,6 +194,23 @@ async fn skip_first_launch_onboarding(
     tauri::async_runtime::spawn_blocking(move || st.skip_first_launch_onboarding(&app))
         .await
         .map_err(|e| format!("Внутренняя ошибка пропуска приветствия: {e}"))?
+}
+
+#[tauri::command]
+fn get_window_display_state(app: AppHandle) -> WindowDisplayState {
+    if let Some(win) = app.get_webview_window("main") {
+        WindowDisplayState {
+            visible: win.is_visible().unwrap_or(false),
+            minimized: win.is_minimized().unwrap_or(false),
+            focused: win.is_focused().unwrap_or(false),
+        }
+    } else {
+        WindowDisplayState {
+            visible: false,
+            minimized: false,
+            focused: false,
+        }
+    }
 }
 
 #[tauri::command]
@@ -234,14 +262,36 @@ where
     })
 }
 
+fn launched_postinstall_from_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| {
+        let a = arg.as_ref();
+        a.eq_ignore_ascii_case("--postinstall") || a.eq_ignore_ascii_case("/postinstall")
+    })
+}
+
+fn should_hide_on_boot(
+    start_minimized_arg: bool,
+    postinstall_arg: bool,
+    start_minimized_setting: bool,
+) -> bool {
+    !postinstall_arg && (start_minimized_arg || start_minimized_setting)
+}
+
 fn main() {
-    let start_minimized_arg = launched_minimized_from_args(std::env::args().skip(1));
-    let app_state = AppState::initialize(start_minimized_arg);
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    let start_minimized_arg = launched_minimized_from_args(cli_args.iter());
+    let postinstall_arg = launched_postinstall_from_args(cli_args.iter());
+    let app_state = AppState::initialize(start_minimized_arg && !postinstall_arg);
     let app_state_for_exit = app_state.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if !launched_minimized_from_args(argv.iter().skip(1)) {
+            let show_for_postinstall = launched_postinstall_from_args(argv.iter().skip(1));
+            if show_for_postinstall || !launched_minimized_from_args(argv.iter().skip(1)) {
                 tray::show_main_window(app);
                 let st = app.state::<AppState>();
                 st.push_log(
@@ -269,7 +319,9 @@ fn main() {
             verify_integrity,
             start_alt_benchmark,
             cancel_alt_benchmark,
+            mark_intro_shown,
             skip_first_launch_onboarding,
+            get_window_display_state,
             get_last_benchmark_report,
             get_available_update,
             open_release_page,
@@ -283,7 +335,11 @@ fn main() {
 
             tray::setup_tray(handle, &snap)?;
 
-            let hide_on_boot = start_minimized_arg || snap.settings.start_minimized;
+            let hide_on_boot = should_hide_on_boot(
+                start_minimized_arg,
+                postinstall_arg,
+                snap.settings.start_minimized,
+            );
             if hide_on_boot {
                 state.push_log(
                     handle,
@@ -296,7 +352,7 @@ fn main() {
                 tray::show_main_window(handle);
             }
 
-            if snap.settings.auto_connect && !snap.should_run_first_launch_flow {
+            if snap.settings.auto_connect && !snap.should_run_initial_benchmark {
                 let handle_clone = handle.clone();
                 let state_clone = state.clone();
                 std::thread::spawn(move || {
@@ -315,8 +371,8 @@ fn main() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 if state.should_minimize_to_tray() {
                     api.prevent_close();
@@ -327,6 +383,10 @@ fn main() {
                     state.shutdown_sync();
                 }
             }
+            WindowEvent::Focused(true) => {
+                let _ = window.app_handle().emit("nox://window-focused", true);
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("не удалось инициализировать приложение Nox");
@@ -347,5 +407,19 @@ mod tests {
         assert!(launched_minimized_from_args(["--minimized"]));
         assert!(launched_minimized_from_args(["/MINIMIZED"]));
         assert!(!launched_minimized_from_args(["--other"]));
+    }
+
+    #[test]
+    fn postinstall_overrides_start_minimized_while_minimized_still_hides() {
+        assert!(launched_postinstall_from_args(["--postinstall"]));
+        assert!(launched_postinstall_from_args(["/POSTINSTALL"]));
+        assert!(!launched_postinstall_from_args(["--minimized"]));
+
+        assert!(!should_hide_on_boot(false, true, true));
+        assert!(!should_hide_on_boot(false, true, false));
+        assert!(should_hide_on_boot(true, false, false));
+        assert!(should_hide_on_boot(true, false, true));
+        assert!(should_hide_on_boot(false, false, true));
+        assert!(!should_hide_on_boot(false, false, false));
     }
 }

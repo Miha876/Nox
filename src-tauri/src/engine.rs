@@ -188,23 +188,51 @@ struct RuntimeState {
     integrity: IntegrityReport,
     generation: u64,
     benchmark_running: bool,
-    launched_minimized: bool,
-    first_launch_handled: bool,
+    effective_install_id: String,
+    has_saved_settings_on_boot: bool,
+    intro_handled_in_session: bool,
+    initial_benchmark_handled_in_session: bool,
     last_benchmark_report: Option<BenchmarkReport>,
     available_update: Option<UpdateInfo>,
 }
 
-/// Определяет, должен ли выполниться сценарий первого интерактивного запуска текущей версии.
-/// При автозапуске или старте свёрнутым в трей тест никогда не запускается автоматически.
-pub fn compute_first_launch_pending(
-    launched_minimized: bool,
-    first_launch_handled: bool,
-    onboarding_completed_version: Option<&str>,
+/// Возвращает стабильный идентификатор установки для показа заставки:
+/// - если рядом с `Nox.exe` есть валидный `nox-install.id`, используется он (новый при каждой установке);
+/// - если файл отсутствует (портативный или dev-запуск), используется ключ текущей версии.
+pub fn effective_intro_install_id(
+    install_id_from_file: Option<&str>,
     current_version: &str,
+) -> String {
+    match install_id_from_file.filter(|s| !s.is_empty()) {
+        Some(id) => id.to_string(),
+        None => format!("version:{current_version}"),
+    }
+}
+
+/// Определяет, нужно ли показать стартовую заставку при первом видимом показе окна
+/// после текущей установки (включая переустановку той же версии поверх старой).
+/// Скрытый старт в трей НЕ отменяет показ заставки — она будет показана при открытии окна.
+pub fn compute_should_show_intro(
+    intro_handled_in_session: bool,
+    intro_shown_install_id: Option<&str>,
+    effective_install_id: &str,
 ) -> bool {
-    !launched_minimized
-        && !first_launch_handled
-        && onboarding_completed_version != Some(current_version)
+    !intro_handled_in_session && intro_shown_install_id != Some(effective_install_id)
+}
+
+/// Определяет, нужно ли запускать первичный автоподбор стратегий ALT после заставки.
+/// Выполняется только на чистом запуске без ранее сохранённых настроек и завершённого теста.
+/// При обновлении или переустановке поверх сохранённого выбора повторный автотест не запускается.
+pub fn compute_should_run_initial_benchmark(
+    initial_benchmark_handled_in_session: bool,
+    has_saved_settings_on_boot: bool,
+    initial_benchmark_completed: bool,
+    onboarding_completed_version: Option<&str>,
+) -> bool {
+    !initial_benchmark_handled_in_session
+        && !has_saved_settings_on_boot
+        && !initial_benchmark_completed
+        && onboarding_completed_version.is_none()
 }
 
 impl RuntimeState {
@@ -220,11 +248,17 @@ impl RuntimeState {
             "Проверка целостности не пройдена".to_string()
         };
 
-        let should_run_first_launch_flow = compute_first_launch_pending(
-            self.launched_minimized,
-            self.first_launch_handled,
+        let should_show_intro = compute_should_show_intro(
+            self.intro_handled_in_session,
+            self.settings.intro_shown_install_id.as_deref(),
+            &self.effective_install_id,
+        );
+
+        let should_run_initial_benchmark = compute_should_run_initial_benchmark(
+            self.initial_benchmark_handled_in_session,
+            self.has_saved_settings_on_boot,
+            self.settings.initial_benchmark_completed,
             self.settings.onboarding_completed_version.as_deref(),
-            APP_VERSION,
         );
 
         StateSnapshot {
@@ -242,13 +276,16 @@ impl RuntimeState {
             app_version: APP_VERSION.to_string(),
             bundle_commit: BUNDLE_COMMIT.to_string(),
             benchmark_running: self.benchmark_running,
-            should_run_first_launch_flow,
+            should_show_intro,
+            should_run_initial_benchmark,
             has_benchmark_report: self.last_benchmark_report.is_some(),
         }
     }
 }
 
 /// Потокобезопасное состояние приложения Nox и менеджер дочернего процесса `winws2.exe`.
+/// Порядок блокировок (для исключения взаимных блокировок):
+/// `engine_op_lock` -> `settings_persist_lock` -> `inner` / `process` / `logs`.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Mutex<RuntimeState>>,
@@ -256,16 +293,60 @@ pub struct AppState {
     logs: Arc<Mutex<LogStore>>,
     benchmark_cancel: Arc<AtomicBool>,
     engine_op_lock: Arc<Mutex<()>>,
+    settings_persist_lock: Arc<Mutex<()>>,
+}
+
+struct BenchmarkRunGuard {
+    state: AppState,
+    app: AppHandle,
+    armed: bool,
+}
+
+impl BenchmarkRunGuard {
+    fn new(state: AppState, app: AppHandle) -> Self {
+        Self {
+            state,
+            app,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BenchmarkRunGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.state.stop_child_only();
+            {
+                let mut st = self
+                    .state
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                st.benchmark_running = false;
+            }
+            self.state.emit_state(&self.app);
+        }
+    }
 }
 
 impl AppState {
-    pub fn initialize(launched_minimized_arg: bool) -> Self {
-        let (settings, cfg_warning) = config::load_settings();
+    pub fn initialize(_launched_minimized_arg: bool) -> Self {
+        let loaded = config::load_settings_state();
+        let settings = loaded.settings;
+        let cfg_warning = loaded.warning;
+        let has_saved_settings_on_boot = loaded.existed_on_disk;
+        let install_id_from_file = config::read_install_id_near_exe();
+        let effective_install_id =
+            effective_intro_install_id(install_id_from_file.as_deref(), APP_VERSION);
+
         let engine_dir = resolve_engine_dir().unwrap_or_else(|_| PathBuf::from("engine"));
         let integrity = verify_engine_integrity(&engine_dir);
         let is_elevated = is_process_elevated();
         let autostart_enabled = autostart::is_autostart_enabled();
-        let hide_on_boot = launched_minimized_arg || settings.start_minimized;
 
         let state = Self {
             inner: Arc::new(Mutex::new(RuntimeState {
@@ -281,8 +362,10 @@ impl AppState {
                 integrity: integrity.clone(),
                 generation: 0,
                 benchmark_running: false,
-                launched_minimized: hide_on_boot,
-                first_launch_handled: false,
+                effective_install_id,
+                has_saved_settings_on_boot,
+                intro_handled_in_session: false,
+                initial_benchmark_handled_in_session: false,
                 last_benchmark_report: None,
                 available_update: None,
             })),
@@ -290,6 +373,7 @@ impl AppState {
             logs: Arc::new(Mutex::new(LogStore::new())),
             benchmark_cancel: Arc::new(AtomicBool::new(false)),
             engine_op_lock: Arc::new(Mutex::new(())),
+            settings_persist_lock: Arc::new(Mutex::new(())),
         };
 
         state.push_log_internal(
@@ -824,6 +908,28 @@ impl AppState {
             .is_some()
     }
 
+    /// Атомарно сохраняет обновлённые настройки на диск до фиксации в памяти,
+    /// исключая гонки записи между параллельными командами.
+    fn persist_settings<F, R>(&self, build_next: F) -> Result<(Settings, R), String>
+    where
+        F: FnOnce(&RuntimeState) -> Result<(Settings, R), String>,
+    {
+        let _persist = self
+            .settings_persist_lock
+            .lock()
+            .expect("settings persist lock poisoned");
+        let (next_settings, extra) = {
+            let st = self.inner.lock().expect("runtime lock poisoned");
+            build_next(&st)?
+        };
+        config::save_settings(&next_settings)?;
+        {
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            st.settings = next_settings.clone();
+        }
+        Ok((next_settings, extra))
+    }
+
     pub fn select_strategy(
         &self,
         app: &AppHandle,
@@ -833,15 +939,29 @@ impl AppState {
         let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
         self.ensure_not_benchmarking()?;
 
-        let (changed, was_active, settings) = {
-            let mut st = self.inner.lock().expect("runtime lock poisoned");
-            let changed = st.settings.strategy_id != strategy_id;
-            st.settings.strategy_id = strategy_id;
+        let (_, (changed, was_active)) = self.persist_settings(|st| {
+            let mut next = st.settings.clone();
+            let changed = next.strategy_id != strategy_id;
+            next.strategy_id = strategy_id;
+            // Ручной выбор профиля фиксирует пользовательский выбор, чтобы автотест
+            // не перезаписал его позже; ID показанной заставки при этом не трогаем.
+            next.initial_benchmark_completed = true;
+            if next.onboarding_completed_version.is_none() {
+                next.onboarding_completed_version = Some(APP_VERSION.to_string());
+            }
             let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
-            (changed, active, st.settings.clone())
-        };
+            Ok((next, (changed, active)))
+        })?;
 
-        config::save_settings(&settings)?;
+        {
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            st.initial_benchmark_handled_in_session = true;
+            if changed && !was_active && st.status == EngineStatus::Error {
+                st.status = EngineStatus::Idle;
+                st.last_error = None;
+                st.last_exit_code = None;
+            }
+        }
 
         if changed {
             self.push_log(
@@ -879,15 +999,13 @@ impl AppState {
         let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
         self.ensure_not_benchmarking()?;
 
-        let (changed, was_active, settings) = {
-            let mut st = self.inner.lock().expect("runtime lock poisoned");
-            let changed = st.settings.driver_mode != driver_mode;
-            st.settings.driver_mode = driver_mode;
+        let (_, (changed, was_active)) = self.persist_settings(|st| {
+            let mut next = st.settings.clone();
+            let changed = next.driver_mode != driver_mode;
+            next.driver_mode = driver_mode;
             let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
-            (changed, active, st.settings.clone())
-        };
-
-        config::save_settings(&settings)?;
+            Ok((next, (changed, active)))
+        })?;
 
         if changed {
             self.push_log(
@@ -915,45 +1033,61 @@ impl AppState {
         let affects_engine = matches!(flag_name, "game_filter" | "use_youtube_hostlist");
         if affects_engine {
             self.ensure_not_benchmarking()?;
-        }
-        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
-        if affects_engine {
+            let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
             self.ensure_not_benchmarking()?;
+
+            let (_, (restart_needed, label)) = self.persist_settings(|st| {
+                let mut next = st.settings.clone();
+                let label = match flag_name {
+                    "game_filter" => {
+                        next.game_filter = value;
+                        "Фильтр Discord / STUN / WireGuard"
+                    }
+                    "use_youtube_hostlist" => {
+                        next.use_youtube_hostlist = value;
+                        "Отдельный профиль YouTube (list-youtube.txt)"
+                    }
+                    _ => return Err(format!("Неизвестный параметр настройки: {flag_name}")),
+                };
+                let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
+                Ok((next, (active, label)))
+            })?;
+
+            self.push_log(
+                app,
+                "sys",
+                "sys",
+                "параметр",
+                format!("{label}: {}", if value { "включено" } else { "выключено" }),
+            );
+
+            if restart_needed {
+                return self.start_engine_inner(app);
+            }
+
+            self.emit_state(app);
+            return Ok(self.snapshot());
         }
 
-        let (restart_needed, label, settings) = {
-            let mut st = self.inner.lock().expect("runtime lock poisoned");
-            let mut restart = false;
+        let (_, label) = self.persist_settings(|st| {
+            let mut next = st.settings.clone();
             let label = match flag_name {
                 "auto_connect" => {
-                    st.settings.auto_connect = value;
+                    next.auto_connect = value;
                     "Автозапуск обхода при старте"
                 }
                 "minimize_to_tray" => {
-                    st.settings.minimize_to_tray = value;
+                    next.minimize_to_tray = value;
                     "Сворачивание в трей при закрытии"
                 }
                 "start_minimized" => {
-                    st.settings.start_minimized = value;
+                    next.start_minimized = value;
                     "Запуск свёрнутым в трей"
-                }
-                "game_filter" => {
-                    st.settings.game_filter = value;
-                    restart = true;
-                    "Фильтр Discord / STUN / WireGuard"
-                }
-                "use_youtube_hostlist" => {
-                    st.settings.use_youtube_hostlist = value;
-                    restart = true;
-                    "Отдельный профиль YouTube (list-youtube.txt)"
                 }
                 _ => return Err(format!("Неизвестный параметр настройки: {flag_name}")),
             };
-            let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
-            (restart && active, label, st.settings.clone())
-        };
-
-        config::save_settings(&settings)?;
+            Ok((next, label))
+        })?;
 
         self.push_log(
             app,
@@ -962,10 +1096,6 @@ impl AppState {
             "параметр",
             format!("{label}: {}", if value { "включено" } else { "выключено" }),
         );
-
-        if restart_needed {
-            return self.start_engine_inner(app);
-        }
 
         self.emit_state(app);
         Ok(self.snapshot())
@@ -1002,18 +1132,14 @@ impl AppState {
         let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
         self.ensure_not_benchmarking()?;
 
-        let (was_active, next_settings) = {
-            let mut st = self.inner.lock().expect("runtime lock poisoned");
-            let preserved_onboarding = st.settings.onboarding_completed_version.clone();
+        let (_, was_active) = self.persist_settings(|st| {
             let mut defaults = Settings::default();
-            defaults.onboarding_completed_version = preserved_onboarding;
-            st.settings = defaults.clone();
-            (
-                matches!(st.status, EngineStatus::Active | EngineStatus::Connecting),
-                defaults,
-            )
-        };
-        config::save_settings(&next_settings)?;
+            defaults.onboarding_completed_version = st.settings.onboarding_completed_version.clone();
+            defaults.intro_shown_install_id = st.settings.intro_shown_install_id.clone();
+            defaults.initial_benchmark_completed = st.settings.initial_benchmark_completed;
+            let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
+            Ok((defaults, active))
+        })?;
 
         self.push_log(
             app,
@@ -1031,19 +1157,52 @@ impl AppState {
         Ok(self.snapshot())
     }
 
-    /// Завершает сценарий первого запуска 0.2.0 при ручном пропуске пользователем.
-    pub fn skip_first_launch_onboarding(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
-        let (settings, should_autoconnect) = {
+    /// Фиксирует факт показа стартовой заставки для текущей установки отдельно от статуса теста ALT.
+    pub fn mark_intro_shown(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
+        let already_recorded = {
+            let st = self.inner.lock().expect("runtime lock poisoned");
+            st.intro_handled_in_session
+                && st.settings.intro_shown_install_id.as_deref()
+                    == Some(st.effective_install_id.as_str())
+        };
+        if already_recorded {
+            return Ok(self.snapshot());
+        }
+
+        self.persist_settings(|st| {
+            let mut next = st.settings.clone();
+            next.intro_shown_install_id = Some(st.effective_install_id.clone());
+            Ok((next, ()))
+        })?;
+
+        {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
-            st.first_launch_handled = true;
-            st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
-            let should_ac = st.settings.auto_connect
+            st.intro_handled_in_session = true;
+        }
+
+        self.emit_state(app);
+        Ok(self.snapshot())
+    }
+
+    /// Завершает сценарий первичного запуска при ручном пропуске пользователем.
+    pub fn skip_first_launch_onboarding(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
+        let (_, should_autoconnect) = self.persist_settings(|st| {
+            let mut next = st.settings.clone();
+            next.intro_shown_install_id = Some(st.effective_install_id.clone());
+            next.initial_benchmark_completed = true;
+            next.onboarding_completed_version = Some(APP_VERSION.to_string());
+            let should_ac = next.auto_connect
                 && !st.benchmark_running
                 && matches!(st.status, EngineStatus::Idle);
-            (st.settings.clone(), should_ac)
-        };
+            Ok((next, should_ac))
+        })?;
 
-        config::save_settings(&settings)?;
+        {
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            st.intro_handled_in_session = true;
+            st.initial_benchmark_handled_in_session = true;
+        }
+
         self.push_log(
             app,
             "sys",
@@ -1098,7 +1257,7 @@ impl AppState {
 
             st.benchmark_running = true;
             if is_first_run {
-                st.first_launch_handled = true;
+                st.initial_benchmark_handled_in_session = true;
             }
             st.generation += 1;
             st.status = EngineStatus::Idle;
@@ -1159,6 +1318,7 @@ impl AppState {
         engine_dir: PathBuf,
         is_elevated: bool,
     ) {
+        let mut run_guard = BenchmarkRunGuard::new(self.clone(), app.clone());
         let started = Instant::now();
         let strategies = all_strategies();
         let total_strategies = strategies.len();
@@ -1356,17 +1516,15 @@ impl AppState {
             let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
 
             if let Some(best_id) = winner_id {
-                let settings_to_save = {
-                    let mut st = self.inner.lock().expect("runtime lock poisoned");
-                    st.benchmark_running = false;
-                    st.settings.strategy_id = best_id;
+                if let Err(e) = self.persist_settings(|st| {
+                    let mut next = st.settings.clone();
+                    next.strategy_id = best_id;
                     if is_first_run {
-                        st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
+                        next.initial_benchmark_completed = true;
+                        next.onboarding_completed_version = Some(APP_VERSION.to_string());
                     }
-                    st.settings.clone()
-                };
-
-                if let Err(e) = config::save_settings(&settings_to_save) {
+                    Ok((next, ()))
+                }) {
                     self.push_log(
                         app,
                         "sys",
@@ -1374,6 +1532,12 @@ impl AppState {
                         "конфиг",
                         format!("Не удалось сохранить выбранную стратегию: {e}"),
                     );
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.settings.strategy_id = best_id;
+                    if is_first_run {
+                        st.settings.initial_benchmark_completed = true;
+                        st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
+                    }
                 }
 
                 match self.start_engine_inner(app) {
@@ -1404,12 +1568,17 @@ impl AppState {
                         );
                         final_winner_id = None;
                         restored_previous = true;
-                        let fallback_settings = {
+                        if self
+                            .persist_settings(|st| {
+                                let mut next = st.settings.clone();
+                                next.strategy_id = prev_strategy;
+                                Ok((next, ()))
+                            })
+                            .is_err()
+                        {
                             let mut st = self.inner.lock().expect("runtime lock poisoned");
                             st.settings.strategy_id = prev_strategy;
-                            st.settings.clone()
-                        };
-                        let _ = config::save_settings(&fallback_settings);
+                        }
                         if prev_was_active {
                             let _ = self.start_engine_inner(app);
                         } else {
@@ -1419,18 +1588,25 @@ impl AppState {
                 }
             } else {
                 restored_previous = true;
-                let restored_settings = {
-                    let mut st = self.inner.lock().expect("runtime lock poisoned");
-                    st.benchmark_running = false;
-                    st.settings.strategy_id = prev_strategy;
-                    if is_first_run {
+                if is_first_run {
+                    if self
+                        .persist_settings(|st| {
+                            let mut next = st.settings.clone();
+                            next.strategy_id = prev_strategy;
+                            next.initial_benchmark_completed = true;
+                            next.onboarding_completed_version = Some(APP_VERSION.to_string());
+                            Ok((next, ()))
+                        })
+                        .is_err()
+                    {
+                        let mut st = self.inner.lock().expect("runtime lock poisoned");
+                        st.settings.strategy_id = prev_strategy;
+                        st.settings.initial_benchmark_completed = true;
                         st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
                     }
-                    st.settings.clone()
-                };
-
-                if is_first_run {
-                    let _ = config::save_settings(&restored_settings);
+                } else {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.settings.strategy_id = prev_strategy;
                 }
 
                 if prev_was_active {
@@ -1455,32 +1631,36 @@ impl AppState {
 
                 self.push_log(app, "sys", "warn", "тест ALT", reason);
             }
+
+            let report = BenchmarkReport {
+                finished_at_ms: now_epoch_ms(),
+                duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                cancelled,
+                error: fatal_error,
+                winner_id: final_winner_id,
+                winner_name: final_winner_id.map(|id| id.display_name().to_string()),
+                applied,
+                restored_previous,
+                previous_strategy_id: prev_strategy,
+                previous_was_active: prev_was_active,
+                total_targets_per_strategy: TOTAL_TARGETS_COUNT,
+                https_targets_per_strategy: HTTPS_TARGETS_COUNT,
+                ping_targets_per_strategy: PING_TARGETS_COUNT,
+                results,
+            };
+
+            {
+                let mut st = self.inner.lock().expect("runtime lock poisoned");
+                st.benchmark_running = false;
+                st.last_benchmark_report = Some(report.clone());
+            }
+            run_guard.disarm();
+            drop(_op);
+
+            // Отправляем обновлённое состояние и отчёт после освобождения блокировок
+            self.emit_state(app);
+            let _ = app.emit("nox://benchmark-finished", &report);
         }
-
-        let report = BenchmarkReport {
-            finished_at_ms: now_epoch_ms(),
-            duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-            cancelled,
-            error: fatal_error,
-            winner_id: final_winner_id,
-            winner_name: final_winner_id.map(|id| id.display_name().to_string()),
-            applied,
-            restored_previous,
-            previous_strategy_id: prev_strategy,
-            previous_was_active: prev_was_active,
-            total_targets_per_strategy: TOTAL_TARGETS_COUNT,
-            https_targets_per_strategy: HTTPS_TARGETS_COUNT,
-            ping_targets_per_strategy: PING_TARGETS_COUNT,
-            results,
-        };
-
-        {
-            let mut st = self.inner.lock().expect("runtime lock poisoned");
-            st.last_benchmark_report = Some(report.clone());
-        }
-
-        self.emit_state(app);
-        let _ = app.emit("nox://benchmark-finished", &report);
     }
 
     fn spawn_benchmark_winws2(
@@ -1636,28 +1816,111 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_launch_flow_runs_only_on_first_interactive_launch_of_version() {
-        assert!(compute_first_launch_pending(false, false, None, "0.2.0"));
-        assert!(compute_first_launch_pending(
+    fn effective_intro_id_prefers_install_file_and_falls_back_to_version() {
+        assert_eq!(
+            effective_intro_install_id(Some("20261224-abc"), "0.2.1"),
+            "20261224-abc"
+        );
+        assert_eq!(effective_intro_install_id(None, "0.2.1"), "version:0.2.1");
+        assert_eq!(
+            effective_intro_install_id(Some(""), "0.2.1"),
+            "version:0.2.1"
+        );
+    }
+
+    #[test]
+    fn intro_shows_once_per_install_including_same_version_reinstall() {
+        // Первая установка 0.2.1 -> показываем заставку
+        let install_1 = effective_intro_install_id(Some("inst-021-a"), "0.2.1");
+        assert!(compute_should_show_intro(false, None, &install_1));
+
+        // Повторный запуск той же установки -> не показываем
+        assert!(!compute_should_show_intro(
             false,
-            false,
-            Some("0.1.0"),
-            "0.2.0"
+            Some("inst-021-a"),
+            &install_1
         ));
-        assert!(!compute_first_launch_pending(
+
+        // Переустановка 0.2.1 поверх 0.2.1 (Inno создал новый nox-install.id) -> показываем снова!
+        let install_2 = effective_intro_install_id(Some("inst-021-b"), "0.2.1");
+        assert!(compute_should_show_intro(
             false,
-            false,
-            Some("0.2.0"),
-            "0.2.0"
+            Some("inst-021-a"),
+            &install_2
         ));
-        assert!(!compute_first_launch_pending(false, true, None, "0.2.0"));
-        // При автозапуске или запуске свёрнутым в трей тест не запускается
-        assert!(!compute_first_launch_pending(true, false, None, "0.2.0"));
-        assert!(!compute_first_launch_pending(
+
+        // После показа в текущей сессии -> больше не показываем
+        assert!(!compute_should_show_intro(
+            true,
+            Some("inst-021-a"),
+            &install_2
+        ));
+
+        // Обновление с 0.2.0 (где intro_shown_install_id ещё не было) -> показываем
+        assert!(compute_should_show_intro(false, None, &install_2));
+    }
+
+    #[test]
+    fn initial_benchmark_runs_only_on_clean_launch_never_on_update_or_reinstall() {
+        // Чистый запуск без settings.json и без завершённого теста -> автотест запускается
+        assert!(compute_should_run_initial_benchmark(
+            false, false, false, None
+        ));
+
+        // Уже обработан в текущей сессии -> не запускается повторно
+        assert!(!compute_should_run_initial_benchmark(
+            true, false, false, None
+        ));
+
+        // Обновление с 0.1.0 (settings.json существовал на диске, но onboarding_completed_version == None)
+        // -> автотест НЕ запускается поверх сохранённого выбора!
+        assert!(!compute_should_run_initial_benchmark(
+            false, true, false, None
+        ));
+
+        // Обновление с 0.2.0 -> автотест НЕ запускается
+        assert!(!compute_should_run_initial_benchmark(
+            false,
             true,
             false,
-            Some("0.1.0"),
-            "0.2.0"
+            Some("0.2.0")
+        ));
+
+        // Переустановка 0.2.1 поверх 0.2.1 -> автотест НЕ запускается
+        assert!(!compute_should_run_initial_benchmark(
+            false,
+            true,
+            true,
+            Some("0.2.1")
+        ));
+
+        // Даже если settings.json пересоздан, но флаг initial_benchmark_completed выставлен -> не запускается
+        assert!(!compute_should_run_initial_benchmark(
+            false, false, true, None
+        ));
+    }
+
+    #[test]
+    fn reinstall_triggers_intro_separately_from_saved_benchmark_completion() {
+        let mut settings = Settings::default();
+        settings.strategy_id = StrategyId::Alt4;
+        settings.onboarding_completed_version = Some("0.2.0".to_string());
+        settings.intro_shown_install_id = Some("inst-old".to_string());
+        settings.initial_benchmark_completed = true;
+
+        let new_install_id = effective_intro_install_id(Some("inst-new"), "0.2.1");
+
+        // Заставка должна показаться, а автотест — нет
+        assert!(compute_should_show_intro(
+            false,
+            settings.intro_shown_install_id.as_deref(),
+            &new_install_id
+        ));
+        assert!(!compute_should_run_initial_benchmark(
+            false,
+            true,
+            settings.initial_benchmark_completed,
+            settings.onboarding_completed_version.as_deref()
         ));
     }
 }

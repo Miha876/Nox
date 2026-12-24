@@ -20,7 +20,7 @@
           </span>
           <span class="brand-name" data-tauri-drag-region>Nox</span>
           <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
-            v0.2.0
+            v0.2.1
           </button>
         </div>
 
@@ -294,6 +294,19 @@
             </div>
           </div>
 
+          <div class="settings-group">
+            <div class="group-label">Интерфейс</div>
+            <div class="group-list">
+              <button type="button" class="setting-row" id="btnReplayIntro">
+                <div class="setting-copy">
+                  <div class="setting-name">Стартовая заставка Nox</div>
+                  <div class="setting-hint">Повторно посмотреть анимацию без изменения настроек и теста</div>
+                </div>
+                <span class="setting-action-pill">Показать</span>
+              </button>
+            </div>
+          </div>
+
           <div class="inline-actions">
             <button type="button" class="btn-secondary" id="btnVerifyIntegrity">
               <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
@@ -387,7 +400,7 @@
 
       <!-- ALT Strategy Drawer -->
       <div class="drawer-backdrop" id="drawerBackdrop"></div>
-      <div class="drawer" id="strategyDrawer" role="dialog" aria-modal="true" aria-label="Выбор стратегии ALT">
+      <div class="drawer" id="strategyDrawer" role="dialog" aria-modal="true" aria-label="Выбор стратегии ALT" aria-hidden="true" inert>
         <div class="drawer-handle" aria-hidden="true"></div>
         <div class="drawer-head">
           <div class="drawer-title">Стратегия ALT</div>
@@ -447,7 +460,10 @@
             </svg>
           </div>
           <div class="intro-wordmark">Nox</div>
-          <div class="intro-sub">v0.2.0 · графит и фиолетовый свет</div>
+          <div class="intro-sub" id="introSub">v0.2.1 · графит и фиолетовый свет</div>
+          <div class="intro-progress-track" aria-hidden="true">
+            <div class="intro-progress-fill"></div>
+          </div>
         </div>
         <button type="button" class="intro-skip-btn" id="btnSkipIntro">Пропустить подбор</button>
       </div>
@@ -559,7 +575,7 @@
           <div class="update-badge">Доступно обновление</div>
           <div class="modal-title" id="updateModalTitle">Вышла новая версия Nox</div>
           <div class="update-version-strip">
-            <span class="update-ver-pill" id="updateCurrentVer">v0.2.0</span>
+            <span class="update-ver-pill" id="updateCurrentVer">v0.2.1</span>
             <span class="update-arrow" aria-hidden="true">→</span>
             <span class="update-ver-pill is-new" id="updateLatestVer">v0.3.0</span>
           </div>

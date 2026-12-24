@@ -270,8 +270,6 @@ pub fn run_command_with_timeout(
         if cancel.is_some_and(|c| c.load(AtomicOrdering::SeqCst)) {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
             return Err(CommandRunError::Cancelled);
         }
 
@@ -281,8 +279,6 @@ pub fn run_command_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_reader.join();
-                    let _ = stderr_reader.join();
                     return Err(CommandRunError::Timeout);
                 }
                 thread::sleep(POLL_INTERVAL);
@@ -290,8 +286,6 @@ pub fn run_command_with_timeout(
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
                 return Err(CommandRunError::Timeout);
             }
         }
@@ -417,6 +411,7 @@ fn parse_curl_probe_output_for_target(
 
 /// Разбирает вывод `curl.exe -q ... -w "%{http_code}\t%{time_total}"`.
 /// Учитывает локализованный разделитель дробной части (`.` и `,`).
+#[cfg(test)]
 pub fn parse_curl_probe_output(
     stdout_bytes: &[u8],
     stderr_bytes: &[u8],
@@ -609,7 +604,7 @@ fn probe_https(target_key: &str, url: &str, cancel: &AtomicBool) -> CurlProbePar
         "--proto",
         "=https",
         "-A",
-        "Nox/0.2.0",
+        concat!("Nox/", env!("CARGO_PKG_VERSION")),
         "-w",
         "%{http_code}\t%{time_total}",
         url,
