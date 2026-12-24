@@ -20,7 +20,7 @@
           </span>
           <span class="brand-name" data-tauri-drag-region>Nox</span>
           <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
-            v0.2.1
+            v0.2.2
           </button>
         </div>
 
@@ -271,7 +271,15 @@
               <button type="button" class="setting-row setting-row-top-border" data-setting="game_filter" role="switch" aria-checked="false">
                 <div class="setting-copy">
                   <div class="setting-name">Фильтр Discord / STUN / WireGuard</div>
-                  <div class="setting-hint">Штатные windivert_part для голосовых и UDP-протоколов</div>
+                  <div class="setting-hint" id="settingGameFilterHint">Штатные windivert_part для голосовых и UDP-протоколов</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+
+              <button type="button" class="setting-row" data-setting="discord_voice_flowseal" role="switch" aria-checked="false" title="Свой UDP для звонков, даже в режиме «Только TCP»">
+                <div class="setting-copy">
+                  <div class="setting-name">Discord Voice · Flowseal</div>
+                  <div class="setting-hint">Свой UDP для звонков, даже в режиме «Только TCP»</div>
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
@@ -460,7 +468,7 @@
             </svg>
           </div>
           <div class="intro-wordmark">Nox</div>
-          <div class="intro-sub" id="introSub">v0.2.1 · графит и фиолетовый свет</div>
+          <div class="intro-sub" id="introSub">v0.2.2 · графит и фиолетовый свет</div>
           <div class="intro-progress-track" aria-hidden="true">
             <div class="intro-progress-fill"></div>
           </div>
@@ -509,6 +517,10 @@
               <span class="scope-pill">Cloudflare · 2</span>
               <span class="scope-pill">DNS ping · 4</span>
             </div>
+
+            <div class="bench-voice-note">
+              Discord 4/4 — HTTPS, голос не проверяется
+            </div>
           </div>
 
           <div class="bench-live-wrap">
@@ -526,12 +538,19 @@
         <!-- Results Pane -->
         <div class="bench-body" id="benchmarkResultsPane" hidden>
           <div class="bench-summary-banner" id="benchSummaryBanner">
-            <div class="bench-summary-title" id="benchSummaryTitle">Результаты готовы</div>
-            <div class="bench-summary-meta" id="benchSummaryMeta"></div>
+            <div class="bench-summary-head">
+              <div class="bench-summary-copy">
+                <div class="bench-summary-title" id="benchSummaryTitle">Результаты готовы</div>
+                <div class="bench-summary-meta" id="benchSummaryMeta"></div>
+              </div>
+              <button type="button" class="bench-apply-winner-btn" id="btnApplyRecommended" hidden>
+                Применить
+              </button>
+            </div>
           </div>
 
           <div class="bench-scope-note" id="benchScopeNote">
-            Проверено на каждом ALT: 12 HTTPS (с проверкой TLS) и 16 ping — Discord (4), YouTube (4), Google (2), Cloudflare (2), публичные DNS (4). Отсутствие ICMP не означает недоступность.
+            Discord 4/4 — HTTPS, голос не проверяется. Проверено на каждом ALT: 12 HTTPS (TLS) и 16 ping; отсутствие ICMP не означает недоступность.
           </div>
 
           <div class="bench-table-head" aria-hidden="true">
@@ -575,7 +594,7 @@
           <div class="update-badge">Доступно обновление</div>
           <div class="modal-title" id="updateModalTitle">Вышла новая версия Nox</div>
           <div class="update-version-strip">
-            <span class="update-ver-pill" id="updateCurrentVer">v0.2.1</span>
+            <span class="update-ver-pill" id="updateCurrentVer">v0.2.2</span>
             <span class="update-arrow" aria-hidden="true">→</span>
             <span class="update-ver-pill is-new" id="updateLatestVer">v0.3.0</span>
           </div>

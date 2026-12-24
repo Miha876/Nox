@@ -65,7 +65,8 @@ pub enum DriverMode {
     /// TCP 80,443 + QUIC (`windivert_part.quic_initial_ietf.txt`).
     #[default]
     Balanced,
-    /// Только TCP 80,443 (HTTP и TLS).
+    /// Базовый режим только TCP 80,443 (HTTP и TLS), без QUIC; независимый флаг
+    /// `discord_voice_flowseal` добавляет явное исключение для Discord Voice и Discord Media.
     Tcp,
     /// Полный профиль `preset2_example`: TCP 80,443 + QUIC + Discord/STUN/WireGuard.
     Extended,
@@ -104,6 +105,12 @@ pub struct Settings {
     pub start_minimized: bool,
     pub game_filter: bool,
     pub use_youtube_hostlist: bool,
+    /// Независимый профиль Discord Voice · Flowseal (Discord Voice UDP + Discord Media TCP).
+    /// При `true` добавляется всегда — независимо от `driver_mode`, `game_filter`,
+    /// `use_youtube_hostlist` и выбранной ALT-стратегии (включая базовый TCP-режим),
+    /// не активируя WireGuard без `game_filter` или `DriverMode::Extended`.
+    #[serde(default)]
+    pub discord_voice_flowseal: bool,
     pub onboarding_completed_version: Option<String>,
     pub intro_shown_install_id: Option<String>,
     pub initial_benchmark_completed: bool,
@@ -119,6 +126,7 @@ impl Default for Settings {
             start_minimized: false,
             game_filter: false,
             use_youtube_hostlist: true,
+            discord_voice_flowseal: false,
             onboarding_completed_version: None,
             intro_shown_install_id: None,
             initial_benchmark_completed: false,
@@ -294,4 +302,64 @@ pub struct StateSnapshot {
     pub should_show_intro: bool,
     pub should_run_initial_benchmark: bool,
     pub has_benchmark_report: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_default_has_discord_voice_flowseal_disabled() {
+        let settings = Settings::default();
+        assert!(!settings.discord_voice_flowseal);
+        assert_eq!(settings.strategy_id, StrategyId::Preset2);
+        assert_eq!(settings.driver_mode, DriverMode::Balanced);
+        assert!(!settings.game_filter);
+        assert!(settings.use_youtube_hostlist);
+    }
+
+    #[test]
+    fn settings_deserialize_defaults_missing_discord_voice_flowseal_to_false() {
+        let legacy_json = r#"{
+            "strategy_id": "alt3",
+            "driver_mode": "extended",
+            "auto_connect": true,
+            "minimize_to_tray": false,
+            "start_minimized": true,
+            "game_filter": true,
+            "use_youtube_hostlist": false,
+            "onboarding_completed_version": "0.2.1",
+            "intro_shown_install_id": "install-1",
+            "initial_benchmark_completed": true
+        }"#;
+
+        let parsed: Settings = serde_json::from_str(legacy_json).expect("legacy settings json");
+        assert_eq!(parsed.strategy_id, StrategyId::Alt3);
+        assert_eq!(parsed.driver_mode, DriverMode::Extended);
+        assert!(parsed.game_filter);
+        assert!(!parsed.use_youtube_hostlist);
+        assert!(!parsed.discord_voice_flowseal);
+    }
+
+    #[test]
+    fn settings_roundtrip_with_explicit_struct_literal() {
+        let original = Settings {
+            strategy_id: StrategyId::Alt5,
+            driver_mode: DriverMode::Extended,
+            auto_connect: true,
+            minimize_to_tray: true,
+            start_minimized: false,
+            game_filter: true,
+            use_youtube_hostlist: true,
+            discord_voice_flowseal: true,
+            onboarding_completed_version: Some("0.2.2".to_string()),
+            intro_shown_install_id: Some("install-2".to_string()),
+            initial_benchmark_completed: true,
+        };
+
+        let json = serde_json::to_string(&original).expect("serialize settings");
+        let decoded: Settings = serde_json::from_str(&json).expect("deserialize settings");
+        assert_eq!(decoded, original);
+        assert!(decoded.discord_voice_flowseal);
+    }
 }

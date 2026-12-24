@@ -238,6 +238,7 @@ mod tests {
             minimize_to_tray: false,
             start_minimized: true,
             game_filter: true,
+            discord_voice_flowseal: true,
             use_youtube_hostlist: false,
             onboarding_completed_version: Some("0.2.1".to_string()),
             intro_shown_install_id: Some("20261224-9f8e7d6c".to_string()),
@@ -289,6 +290,7 @@ mod tests {
         assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings.strategy_id, StrategyId::Alt3);
         assert!(loaded.settings.auto_connect);
+        assert!(!loaded.settings.discord_voice_flowseal);
         assert_eq!(loaded.settings.onboarding_completed_version, None);
         assert_eq!(loaded.settings.intro_shown_install_id, None);
         assert!(!loaded.settings.initial_benchmark_completed);
@@ -324,12 +326,59 @@ mod tests {
         assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings.strategy_id, StrategyId::Alt5);
         assert_eq!(loaded.settings.driver_mode, DriverMode::Tcp);
+        assert!(!loaded.settings.discord_voice_flowseal);
         assert_eq!(
             loaded.settings.onboarding_completed_version.as_deref(),
             Some("0.2.0")
         );
         assert_eq!(loaded.settings.intro_shown_install_id, None);
         assert!(!loaded.settings.initial_benchmark_completed);
+
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn loads_v021_working_settings_on_upgrade_without_overwriting_and_defaults_flowseal_false() {
+        let path = temp_settings_file("compat_v021_upgrade");
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        fs::write(
+            &path,
+            r#"{
+                "strategy_id": "alt4",
+                "driver_mode": "extended",
+                "auto_connect": true,
+                "minimize_to_tray": true,
+                "start_minimized": false,
+                "game_filter": true,
+                "use_youtube_hostlist": false,
+                "onboarding_completed_version": "0.2.1",
+                "intro_shown_install_id": "20261224-v021-inst",
+                "initial_benchmark_completed": true
+            }"#,
+        )
+        .expect("write");
+
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(loaded.existed_on_disk);
+        assert_eq!(loaded.settings.strategy_id, StrategyId::Alt4);
+        assert_eq!(loaded.settings.driver_mode, DriverMode::Extended);
+        assert!(loaded.settings.game_filter);
+        assert!(!loaded.settings.use_youtube_hostlist);
+        assert!(!loaded.settings.discord_voice_flowseal);
+        assert_eq!(
+            loaded.settings.onboarding_completed_version.as_deref(),
+            Some("0.2.1")
+        );
+        assert_eq!(
+            loaded.settings.intro_shown_install_id.as_deref(),
+            Some("20261224-v021-inst")
+        );
+        assert!(loaded.settings.initial_benchmark_completed);
 
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir_all(dir);
@@ -446,6 +495,7 @@ mod tests {
             minimize_to_tray: true,
             start_minimized: false,
             game_filter: false,
+            discord_voice_flowseal: false,
             use_youtube_hostlist: true,
             onboarding_completed_version: Some("0.2.0".to_string()),
             intro_shown_install_id: Some("install-first".to_string()),
@@ -464,6 +514,7 @@ mod tests {
             minimize_to_tray: false,
             start_minimized: true,
             game_filter: true,
+            discord_voice_flowseal: true,
             use_youtube_hostlist: false,
             onboarding_completed_version: Some("0.2.1".to_string()),
             intro_shown_install_id: Some("install-second".to_string()),

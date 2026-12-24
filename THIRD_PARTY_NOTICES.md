@@ -2,7 +2,9 @@
 
 Собственный исходный код проекта **Nox** (`src-tauri/`, `ui/`, `installer/`, `scripts/`) распространяется под лицензией **MIT** (см. файл [`LICENSE`](LICENSE)).
 
-При сборке установщика Windows (`Nox-Setup-0.1.0-x64.exe`) скрипт `scripts/fetch-bundle.ps1` загружает **только необходимые x64-файлы для работы `winws2.exe`** из официального репозитория [`bol-van/zapret-win-bundle`](https://github.com/bol-van/zapret-win-bundle) по закреплённому коммиту `12ca9245f2bac518ad412268e1387698f12e89d5`. Бинарные файлы сторонних проектов не хранятся в git-репозитории Nox и поставляются в установщике с соблюдением их оригинальных лицензий.
+Скрипт `scripts/fetch-bundle.ps1` берёт движок из [официального комплекта bol-van](https://github.com/bol-van/zapret-win-bundle/tree/12ca9245f2bac518ad412268e1387698f12e89d5).
+
+Правила Discord Voice и Discord Media адаптированы из [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube/tree/25e5ea9d7ac0938bbfbce8e13537cb15f14d227e). В `vendor/flowseal` находятся два файла данных из этой сборки — `ACTIVE_DISCORD_UDP.bin` и `tls_clienthello_www_google_com.bin`. [Лицензия MIT и сведения об авторах](licenses/Flowseal.txt).
 
 ---
 

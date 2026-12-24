@@ -6,7 +6,7 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
-  const DEFAULT_APP_VERSION = "0.2.1";
+  const DEFAULT_APP_VERSION = "0.2.2";
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
@@ -89,6 +89,7 @@
     btnDrawerShowReport: document.getElementById("btnDrawerShowReport"),
     strategyList: document.getElementById("strategyList"),
     settingAutostart: document.getElementById("settingAutostart"),
+    settingGameFilterHint: document.getElementById("settingGameFilterHint"),
     settingRows: Array.from(document.querySelectorAll("[data-setting]")),
     driverBtns: Array.from(document.querySelectorAll("[data-driver]")),
     btnSettingsBenchmark: document.getElementById("btnSettingsBenchmark"),
@@ -124,6 +125,7 @@
     benchSummaryBanner: document.getElementById("benchSummaryBanner"),
     benchSummaryTitle: document.getElementById("benchSummaryTitle"),
     benchSummaryMeta: document.getElementById("benchSummaryMeta"),
+    btnApplyRecommended: document.getElementById("btnApplyRecommended"),
     benchResultsList: document.getElementById("benchResultsList"),
     btnRetestBenchmark: document.getElementById("btnRetestBenchmark"),
     btnDoneBenchmark: document.getElementById("btnDoneBenchmark"),
@@ -248,13 +250,23 @@
     return els.updateModalBackdrop.classList.contains("is-open");
   }
 
+  function isExtendedDriverMode(settings) {
+    return Boolean(settings && settings.driver_mode === "extended");
+  }
+
+  function isUdpFilterEffective(settings) {
+    return Boolean(settings && (settings.game_filter || settings.driver_mode === "extended"));
+  }
+
   function syncControlDisabledStates() {
     const isBench = Boolean(state.benchmarkRunning || state.benchmarkStarting);
     const engineLocked = isBench || state.busy;
+    const settings = state.snapshot && state.snapshot.settings ? state.snapshot.settings : null;
+    const extendedMode = isExtendedDriverMode(settings);
 
     els.mainSwitch.disabled = engineLocked;
     els.openStrategyDrawer.disabled = engineLocked;
-    els.quickGameFilter.disabled = engineLocked;
+    els.quickGameFilter.disabled = engineLocked || extendedMode;
     els.btnSettingsBenchmark.disabled = engineLocked;
     els.btnDrawerRunBenchmark.disabled = engineLocked;
     els.btnResetSettings.disabled = engineLocked;
@@ -262,6 +274,9 @@
       els.btnReplayIntro.disabled = isBench || state.introActive;
     }
     els.btnRetestBenchmark.disabled = engineLocked;
+    if (els.btnApplyRecommended) {
+      els.btnApplyRecommended.disabled = engineLocked;
+    }
     els.quickAutostart.disabled = state.autostartBusy;
     els.settingAutostart.disabled = state.autostartBusy;
 
@@ -270,7 +285,9 @@
     });
     els.settingRows.forEach((row) => {
       const key = row.dataset.setting;
-      if (key === "game_filter" || key === "use_youtube_hostlist") {
+      if (key === "game_filter") {
+        row.disabled = engineLocked || extendedMode;
+      } else if (key === "discord_voice_flowseal" || key === "use_youtube_hostlist") {
         row.disabled = engineLocked;
       }
     });
@@ -282,6 +299,18 @@
     });
   }
 
+  function isWinnerApplied(report, winnerId, activeId) {
+    if (!report || !winnerId) return false;
+    if (report.applied) {
+      return !activeId || activeId === winnerId;
+    }
+    return Boolean(
+      activeId &&
+      activeId === winnerId &&
+      report.previous_strategy_id !== winnerId
+    );
+  }
+
   function syncBenchmarkApplyLabels() {
     const activeId = state.snapshot && state.snapshot.settings
       ? state.snapshot.settings.strategy_id
@@ -290,6 +319,18 @@
       const isCurrent = activeId && btn.dataset.strategyId === activeId;
       btn.textContent = isCurrent ? "Выбрано" : "Применить";
     });
+    if (state.lastReport) {
+      els.benchResultsList.querySelectorAll(".bench-winner-tag").forEach((badge) => {
+        const appliedWinner = isWinnerApplied(state.lastReport, badge.dataset.winnerId, activeId);
+        badge.textContent = appliedWinner ? "Применён" : "Реком.";
+        badge.title = appliedWinner
+          ? "Применённая стратегия"
+          : "Рекомендована по HTTPS";
+      });
+      if (state.benchmarkOverlayOpen && !els.benchmarkResultsPane.hidden) {
+        syncBenchmarkSummary(state.lastReport);
+      }
+    }
   }
 
   function renderSnapshot(snap) {
@@ -298,6 +339,9 @@
 
     const strat = getStrategy(snap.settings.strategy_id);
     const driverLabel = DRIVER_LABELS[snap.settings.driver_mode] || DRIVER_LABELS.balanced;
+    const activeModeLabel = snap.settings.discord_voice_flowseal
+      ? `${driverLabel} · Discord Voice`
+      : driverLabel;
     if (snap.benchmark_running) {
       state.benchmarkStarting = false;
     }
@@ -339,7 +383,7 @@
     } else if (snap.status === "active") {
       els.mainSwitch.setAttribute("aria-label", "Остановить обход zapret2");
       els.statusHeadline.textContent = "Обход активен";
-      els.statusMeta.textContent = `${strat.name} · ${driverLabel}`;
+      els.statusMeta.textContent = `${strat.name} · ${activeModeLabel}`;
       els.metricPid.textContent = snap.pid ? `PID ${snap.pid}` : "активен";
       els.engineStatusText.textContent = snap.pid ? `winws2 · PID ${snap.pid}` : "winws2 · активен";
     } else {
@@ -372,13 +416,38 @@
     els.quickAutostartDesc.textContent = autostartOn ? "В трее при входе" : "Отключена";
     els.settingAutostart.setAttribute("aria-checked", String(autostartOn));
 
-    const gameOn = Boolean(snap.settings.game_filter || snap.settings.driver_mode === "extended");
-    els.quickGameFilter.setAttribute("aria-checked", String(gameOn));
-    els.quickGameFilterDesc.textContent = gameOn ? "Активен · UDP" : "Discord / STUN / WG";
+    const extendedMode = isExtendedDriverMode(snap.settings);
+    const udpEffective = isUdpFilterEffective(snap.settings);
+    els.quickGameFilter.setAttribute("aria-checked", String(udpEffective));
+    if (extendedMode) {
+      els.quickGameFilterDesc.textContent = "Всегда вкл · Полный";
+      els.quickGameFilter.title = "В режиме перехвата «Полный» UDP-фильтр всегда включён";
+    } else {
+      els.quickGameFilterDesc.textContent = snap.settings.game_filter
+        ? "Активен · UDP"
+        : "Discord / STUN / WG";
+      els.quickGameFilter.removeAttribute("title");
+    }
+
+    if (els.settingGameFilterHint) {
+      els.settingGameFilterHint.textContent = extendedMode
+        ? "Всегда включён в режиме перехвата «Полный»"
+        : "Штатные windivert_part для голосовых и UDP-протоколов";
+    }
 
     els.settingRows.forEach((row) => {
       const key = row.dataset.setting;
-      if (key in snap.settings) {
+      if (key === "game_filter") {
+        row.setAttribute("aria-checked", String(udpEffective));
+        if (extendedMode) {
+          row.title = "В режиме перехвата «Полный» UDP-фильтр всегда включён";
+        } else {
+          row.removeAttribute("title");
+        }
+      } else if (key === "discord_voice_flowseal") {
+        row.setAttribute("aria-checked", String(Boolean(snap.settings.discord_voice_flowseal)));
+        row.title = "Свой UDP для звонков, даже в режиме «Только TCP»";
+      } else if (key in snap.settings) {
         row.setAttribute("aria-checked", String(Boolean(snap.settings[key])));
       }
     });
@@ -659,7 +728,9 @@
     } else if (progress.phase === "probing") {
       els.benchPhaseText.textContent = `Проверка целей: ${progress.target_completed} / ${progress.target_total}`;
     } else if (progress.phase === "restoring") {
-      els.benchPhaseText.textContent = "Завершение и применение профиля…";
+      els.benchPhaseText.textContent = state.benchmarkFirstRun
+        ? "Завершение и применение лучшего профиля…"
+        : `Восстановление прежнего профиля (${progress.current_strategy_name || "ALT"})…`;
     } else {
       els.benchPhaseText.textContent = "Тестирование…";
     }
@@ -709,28 +780,63 @@
     return "is-err";
   }
 
-  function renderBenchmarkReport(report) {
-    state.lastReport = report;
-    state.benchmarkRunning = false;
-    state.benchmarkStarting = false;
-    state.benchmarkCancelling = false;
-    state.expandedStrategies.clear();
-
-    openBenchmarkOverlay("results");
-
+  function syncBenchmarkSummary(report) {
+    if (!report) return;
     els.benchSummaryBanner.className = "bench-summary-banner";
     const sec = Math.max(1, Math.round((report.duration_ms || 0) / 1000));
     const prevName = getStrategy(report.previous_strategy_id).name;
+    const activeId = state.snapshot && state.snapshot.settings
+      ? state.snapshot.settings.strategy_id
+      : null;
 
-    if (report.winner_id && report.applied) {
-      els.benchSummaryBanner.classList.add("is-winner");
-      els.benchSummaryTitle.textContent = `Лучшая стратегия применена: ${report.winner_name}`;
+    if (els.btnApplyRecommended) {
+      els.btnApplyRecommended.hidden = true;
+      els.btnApplyRecommended.dataset.strategyId = "";
+    }
+
+    if (report.winner_id) {
       const best = (report.results || []).find((r) => r.strategy_id === report.winner_id);
       const ms = best ? (best.avg_priority_http_ms ?? best.avg_http_ms) : null;
       const msPart = ms ? ` · ${ms} мс` : "";
-      els.benchSummaryMeta.textContent = best
-        ? `Discord ${best.discord_ok}/${best.discord_total} · YouTube ${best.youtube_ok}/${best.youtube_total} · Сайты ${best.other_http_ok}/${best.other_http_total}${msPart} · сохранено (${sec} с)`
-        : `Выбор сохранён в настройках (${sec} с)`;
+      const metricsPart = best
+        ? `Discord ${best.discord_ok}/${best.discord_total} (HTTPS) · YouTube ${best.youtube_ok}/${best.youtube_total} · Сайты ${best.other_http_ok}/${best.other_http_total}${msPart}`
+        : "";
+
+      els.benchSummaryBanner.classList.add("is-winner");
+
+      if (report.applied && (!activeId || activeId === report.winner_id)) {
+        els.benchSummaryTitle.textContent = `Лучшая стратегия применена: ${report.winner_name}`;
+        els.benchSummaryMeta.textContent = metricsPart
+          ? `${metricsPart} · применено автоматически (${sec} с)`
+          : `Выбор сохранён в настройках (${sec} с)`;
+      } else if (activeId === report.winner_id && report.previous_strategy_id !== report.winner_id) {
+        els.benchSummaryTitle.textContent = `Применена стратегия: ${report.winner_name}`;
+        els.benchSummaryMeta.textContent = metricsPart
+          ? `${metricsPart} · применено вручную (${sec} с)`
+          : `Стратегия применена вручную (${sec} с)`;
+      } else if (activeId === report.winner_id && report.previous_strategy_id === report.winner_id) {
+        const restoreNote = report.previous_was_active
+          ? `Восстановлен ${prevName} (обход активен)`
+          : `Восстановлен ${prevName}`;
+        els.benchSummaryTitle.textContent = `Рекомендована по HTTPS: ${report.winner_name} (текущая)`;
+        els.benchSummaryMeta.textContent = metricsPart
+          ? `${restoreNote} · ${metricsPart} (${sec} с)`
+          : `${restoreNote} (${sec} с)`;
+      } else {
+        const restoreNote = report.previous_was_active
+          ? `Восстановлен ${prevName} (обход активен)`
+          : `Восстановлен ${prevName}`;
+        els.benchSummaryTitle.textContent = `Рекомендована по HTTPS: ${report.winner_name}`;
+        els.benchSummaryMeta.textContent = metricsPart
+          ? `${restoreNote} · ${metricsPart} (${sec} с)`
+          : `${restoreNote} (${sec} с)`;
+
+        if (els.btnApplyRecommended) {
+          els.btnApplyRecommended.hidden = false;
+          els.btnApplyRecommended.dataset.strategyId = report.winner_id;
+          els.btnApplyRecommended.textContent = `Применить ${report.winner_name}`;
+        }
+      }
     } else if (report.cancelled) {
       els.benchSummaryTitle.textContent = "Тестирование отменено";
       els.benchSummaryMeta.textContent = `Восстановлен прежний профиль ${prevName}${report.previous_was_active ? " (обход снова запущен)" : ""}.`;
@@ -743,7 +849,17 @@
       els.benchSummaryTitle.textContent = "Победитель не выбран";
       els.benchSummaryMeta.textContent = `Ни один профиль не дал успешных HTTPS-проверок — восстановлен профиль ${prevName}.`;
     }
+  }
 
+  function renderBenchmarkReport(report) {
+    state.lastReport = report;
+    state.benchmarkRunning = false;
+    state.benchmarkStarting = false;
+    state.benchmarkCancelling = false;
+    state.expandedStrategies.clear();
+
+    openBenchmarkOverlay("results");
+    syncBenchmarkSummary(report);
     renderBenchmarkTableRows(report);
   }
 
@@ -790,7 +906,15 @@
       if (isWinner) {
         const badge = document.createElement("span");
         badge.className = "bench-winner-tag";
-        badge.textContent = "Лучший";
+        badge.dataset.winnerId = item.strategy_id;
+        const activeId = state.snapshot && state.snapshot.settings
+          ? state.snapshot.settings.strategy_id
+          : null;
+        const appliedWinner = isWinnerApplied(report, item.strategy_id, activeId);
+        badge.textContent = appliedWinner ? "Применён" : "Реком.";
+        badge.title = appliedWinner
+          ? "Применённая стратегия"
+          : "Рекомендована по HTTPS";
         nameCell.appendChild(badge);
       }
 
@@ -1401,7 +1525,13 @@
 
   async function handleToggleSetting(key) {
     if (!state.snapshot) return;
-    const affectsEngine = key === "game_filter" || key === "use_youtube_hostlist";
+    if (key === "game_filter" && isExtendedDriverMode(state.snapshot.settings)) {
+      return;
+    }
+    const affectsEngine =
+      key === "game_filter" ||
+      key === "discord_voice_flowseal" ||
+      key === "use_youtube_hostlist";
     if (affectsEngine && (state.busy || state.benchmarkRunning || state.benchmarkStarting)) {
       return;
     }
@@ -1540,6 +1670,14 @@
   els.btnCloseBenchmark.addEventListener("click", closeBenchmarkOverlay);
   els.btnDoneBenchmark.addEventListener("click", closeBenchmarkOverlay);
   els.btnRetestBenchmark.addEventListener("click", () => startAltBenchmark(false));
+  if (els.btnApplyRecommended) {
+    els.btnApplyRecommended.addEventListener("click", async () => {
+      const strategyId = els.btnApplyRecommended.dataset.strategyId;
+      if (strategyId) {
+        await handleSelectStrategy(strategyId);
+      }
+    });
+  }
 
   els.btnUpdateLater.addEventListener("click", () => closeUpdateModal(true));
   els.btnUpdateOpen.addEventListener("click", handleOpenReleasePage);

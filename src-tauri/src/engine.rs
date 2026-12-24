@@ -220,6 +220,113 @@ pub fn compute_should_show_intro(
     !intro_handled_in_session && intro_shown_install_id != Some(effective_install_id)
 }
 
+/// Возвращает `true`, если изменение данного флага влияет на аргументы `winws2.exe`
+/// (требует блокировки во время теста ALT и перезапуска активного процесса).
+fn setting_flag_affects_engine(flag_name: &str) -> bool {
+    matches!(
+        flag_name,
+        "game_filter" | "discord_voice_flowseal" | "use_youtube_hostlist"
+    )
+}
+
+/// Применяет булевый флаг настройки к копии `Settings` и возвращает человекочитаемое имя.
+fn apply_setting_flag(
+    settings: &mut Settings,
+    flag_name: &str,
+    value: bool,
+) -> Result<&'static str, String> {
+    match flag_name {
+        "game_filter" => {
+            settings.game_filter = value;
+            Ok("Фильтр Discord / STUN / WireGuard")
+        }
+        "discord_voice_flowseal" => {
+            settings.discord_voice_flowseal = value;
+            Ok("Discord Voice · Flowseal")
+        }
+        "use_youtube_hostlist" => {
+            settings.use_youtube_hostlist = value;
+            Ok("Отдельный профиль YouTube (list-youtube.txt)")
+        }
+        "auto_connect" => {
+            settings.auto_connect = value;
+            Ok("Автозапуск обхода при старте")
+        }
+        "minimize_to_tray" => {
+            settings.minimize_to_tray = value;
+            Ok("Сворачивание в трей при закрытии")
+        }
+        "start_minimized" => {
+            settings.start_minimized = value;
+            Ok("Запуск свёрнутым в трей")
+        }
+        _ => Err(format!("Неизвестный параметр настройки: {flag_name}")),
+    }
+}
+
+/// Разрешает автоприменение победителя только для чистого первичного запуска
+/// (без ранее сохранённых настроек и завершённого теста).
+fn is_clean_first_run_benchmark_allowed(
+    requested_first_run: bool,
+    has_saved_settings_on_boot: bool,
+    initial_benchmark_completed: bool,
+    onboarding_completed_version: Option<&str>,
+) -> bool {
+    requested_first_run
+        && !has_saved_settings_on_boot
+        && !initial_benchmark_completed
+        && onboarding_completed_version.is_none()
+}
+
+/// План действий после завершения последовательного теста 6 стратегий ALT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BenchmarkPostAction {
+    auto_apply_winner: bool,
+    restore_previous: bool,
+    persist_first_run_completion: bool,
+    target_strategy_after_run: StrategyId,
+    should_start_engine: bool,
+}
+
+/// Определяет поведение после теста ALT:
+/// - на чистом первом запуске (`is_first_run == true`) автоматически применяет лучшую стратегию;
+/// - при повторном ручном тесте (`is_first_run == false`) всегда восстанавливает прежний ALT
+///   и активность, а лучший профиль по HTTPS только рекомендует в отчёте.
+fn decide_benchmark_post_action(
+    is_first_run: bool,
+    winner_id: Option<StrategyId>,
+    prev_strategy: StrategyId,
+    prev_was_active: bool,
+) -> BenchmarkPostAction {
+    if is_first_run {
+        if let Some(best_id) = winner_id {
+            BenchmarkPostAction {
+                auto_apply_winner: true,
+                restore_previous: false,
+                persist_first_run_completion: true,
+                target_strategy_after_run: best_id,
+                should_start_engine: true,
+            }
+        } else {
+            BenchmarkPostAction {
+                auto_apply_winner: false,
+                restore_previous: true,
+                persist_first_run_completion: true,
+                target_strategy_after_run: prev_strategy,
+                should_start_engine: prev_was_active,
+            }
+        }
+    } else {
+        BenchmarkPostAction {
+            auto_apply_winner: false,
+            restore_previous: true,
+            persist_first_run_completion: false,
+            target_strategy_after_run: prev_strategy,
+            should_start_engine: prev_was_active,
+        }
+    }
+}
+
 /// Определяет, нужно ли запускать первичный автоподбор стратегий ALT после заставки.
 /// Выполняется только на чистом запуске без ранее сохранённых настроек и завершённого теста.
 /// При обновлении или переустановке поверх сохранённого выбора повторный автотест не запускается.
@@ -1030,27 +1137,18 @@ impl AppState {
         flag_name: &str,
         value: bool,
     ) -> Result<StateSnapshot, String> {
-        let affects_engine = matches!(flag_name, "game_filter" | "use_youtube_hostlist");
+        let affects_engine = setting_flag_affects_engine(flag_name);
         if affects_engine {
             self.ensure_not_benchmarking()?;
             let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
             self.ensure_not_benchmarking()?;
 
-            let (_, (restart_needed, label)) = self.persist_settings(|st| {
+            let (_, (changed, restart_needed, label)) = self.persist_settings(|st| {
                 let mut next = st.settings.clone();
-                let label = match flag_name {
-                    "game_filter" => {
-                        next.game_filter = value;
-                        "Фильтр Discord / STUN / WireGuard"
-                    }
-                    "use_youtube_hostlist" => {
-                        next.use_youtube_hostlist = value;
-                        "Отдельный профиль YouTube (list-youtube.txt)"
-                    }
-                    _ => return Err(format!("Неизвестный параметр настройки: {flag_name}")),
-                };
+                let label = apply_setting_flag(&mut next, flag_name, value)?;
+                let changed = next != st.settings;
                 let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
-                Ok((next, (active, label)))
+                Ok((next, (changed, active, label)))
             })?;
 
             self.push_log(
@@ -1061,7 +1159,7 @@ impl AppState {
                 format!("{label}: {}", if value { "включено" } else { "выключено" }),
             );
 
-            if restart_needed {
+            if changed && restart_needed {
                 return self.start_engine_inner(app);
             }
 
@@ -1071,21 +1169,7 @@ impl AppState {
 
         let (_, label) = self.persist_settings(|st| {
             let mut next = st.settings.clone();
-            let label = match flag_name {
-                "auto_connect" => {
-                    next.auto_connect = value;
-                    "Автозапуск обхода при старте"
-                }
-                "minimize_to_tray" => {
-                    next.minimize_to_tray = value;
-                    "Сворачивание в трей при закрытии"
-                }
-                "start_minimized" => {
-                    next.start_minimized = value;
-                    "Запуск свёрнутым в трей"
-                }
-                _ => return Err(format!("Неизвестный параметр настройки: {flag_name}")),
-            };
+            let label = apply_setting_flag(&mut next, flag_name, value)?;
             Ok((next, label))
         })?;
 
@@ -1241,13 +1325,26 @@ impl AppState {
 
     /// Запускает последовательный реальный тест всех 6 стратегий ALT в фоне.
     pub fn start_alt_benchmark(&self, app: &AppHandle, is_first_run: bool) -> Result<(), String> {
-        let (prev_strategy, prev_was_active, base_settings, engine_dir, is_elevated) = {
+        let (
+            effective_first_run,
+            prev_strategy,
+            prev_was_active,
+            base_settings,
+            engine_dir,
+            is_elevated,
+        ) = {
             let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             if st.benchmark_running {
                 return Err("Тестирование стратегий ALT уже выполняется".to_string());
             }
 
+            let effective_first_run = is_clean_first_run_benchmark_allowed(
+                is_first_run,
+                st.has_saved_settings_on_boot,
+                st.settings.initial_benchmark_completed,
+                st.settings.onboarding_completed_version.as_deref(),
+            );
             let prev_strategy = st.settings.strategy_id;
             let prev_was_active =
                 matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
@@ -1256,7 +1353,7 @@ impl AppState {
             let is_elevated = st.is_elevated;
 
             st.benchmark_running = true;
-            if is_first_run {
+            if effective_first_run {
                 st.initial_benchmark_handled_in_session = true;
             }
             st.generation += 1;
@@ -1270,6 +1367,7 @@ impl AppState {
 
             let _ = self.stop_child_only();
             (
+                effective_first_run,
                 prev_strategy,
                 prev_was_active,
                 base_settings,
@@ -1295,7 +1393,7 @@ impl AppState {
         thread::spawn(move || {
             state_clone.run_benchmark_worker(
                 &app_clone,
-                is_first_run,
+                effective_first_run,
                 prev_strategy,
                 prev_was_active,
                 base_settings,
@@ -1489,15 +1587,18 @@ impl AppState {
             None
         };
 
+        let post_action =
+            decide_benchmark_post_action(is_first_run, winner_id, prev_strategy, prev_was_active);
+
         let _ = app.emit(
             "nox://benchmark-progress",
             &BenchmarkProgress {
                 running: true,
                 strategy_index: total_strategies,
                 strategy_total: total_strategies,
-                current_strategy_id: winner_id.unwrap_or(prev_strategy),
-                current_strategy_name: winner_id
-                    .unwrap_or(prev_strategy)
+                current_strategy_id: post_action.target_strategy_after_run,
+                current_strategy_name: post_action
+                    .target_strategy_after_run
                     .display_name()
                     .to_string(),
                 phase: "restoring".to_string(),
@@ -1515,11 +1616,12 @@ impl AppState {
         {
             let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
 
-            if let Some(best_id) = winner_id {
+            if post_action.auto_apply_winner {
+                let best_id = post_action.target_strategy_after_run;
                 if let Err(e) = self.persist_settings(|st| {
                     let mut next = st.settings.clone();
                     next.strategy_id = best_id;
-                    if is_first_run {
+                    if post_action.persist_first_run_completion {
                         next.initial_benchmark_completed = true;
                         next.onboarding_completed_version = Some(APP_VERSION.to_string());
                     }
@@ -1534,7 +1636,7 @@ impl AppState {
                     );
                     let mut st = self.inner.lock().expect("runtime lock poisoned");
                     st.settings.strategy_id = best_id;
-                    if is_first_run {
+                    if post_action.persist_first_run_completion {
                         st.settings.initial_benchmark_completed = true;
                         st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
                     }
@@ -1587,8 +1689,8 @@ impl AppState {
                     }
                 }
             } else {
-                restored_previous = true;
-                if is_first_run {
+                restored_previous = post_action.restore_previous;
+                if post_action.persist_first_run_completion {
                     if self
                         .persist_settings(|st| {
                             let mut next = st.settings.clone();
@@ -1609,27 +1711,46 @@ impl AppState {
                     st.settings.strategy_id = prev_strategy;
                 }
 
-                if prev_was_active {
+                if post_action.should_start_engine {
                     let _ = self.start_engine_inner(app);
                 } else {
                     let _ = self.stop_engine_inner(app);
                 }
 
-                let reason = if cancelled {
-                    format!(
-                        "Тест отменён; восстановлен прежний профиль {}",
-                        prev_strategy.display_name()
-                    )
-                } else if let Some(ref err) = fatal_error {
-                    err.clone()
+                if let Some(best_id) = final_winner_id {
+                    let active_note = if post_action.should_start_engine {
+                        " (обход снова запущен)"
+                    } else {
+                        ""
+                    };
+                    self.push_log(
+                        app,
+                        "sys",
+                        "ok",
+                        "тест ALT",
+                        format!(
+                            "Рекомендована стратегия {} (по HTTPS); восстановлен прежний профиль {}{active_note}",
+                            best_id.display_name(),
+                            prev_strategy.display_name()
+                        ),
+                    );
                 } else {
-                    format!(
-                        "Успешных HTTPS-проверок не получено — победитель не выбран, сохранён профиль {}",
-                        prev_strategy.display_name()
-                    )
-                };
+                    let reason = if cancelled {
+                        format!(
+                            "Тест отменён; восстановлен прежний профиль {}",
+                            prev_strategy.display_name()
+                        )
+                    } else if let Some(ref err) = fatal_error {
+                        err.clone()
+                    } else {
+                        format!(
+                            "Успешных HTTPS-проверок не получено — победитель не выбран, сохранён профиль {}",
+                            prev_strategy.display_name()
+                        )
+                    };
 
-                self.push_log(app, "sys", "warn", "тест ALT", reason);
+                    self.push_log(app, "sys", "warn", "тест ALT", reason);
+                }
             }
 
             let report = BenchmarkReport {
@@ -1922,5 +2043,154 @@ mod tests {
             settings.initial_benchmark_completed,
             settings.onboarding_completed_version.as_deref()
         ));
+    }
+
+    #[test]
+    fn discord_voice_flowseal_flag_affects_engine_and_updates_settings() {
+        assert!(setting_flag_affects_engine("game_filter"));
+        assert!(setting_flag_affects_engine("discord_voice_flowseal"));
+        assert!(setting_flag_affects_engine("use_youtube_hostlist"));
+        assert!(!setting_flag_affects_engine("auto_connect"));
+        assert!(!setting_flag_affects_engine("minimize_to_tray"));
+        assert!(!setting_flag_affects_engine("start_minimized"));
+
+        let mut settings = Settings::default();
+        assert!(!settings.discord_voice_flowseal);
+
+        let label = apply_setting_flag(&mut settings, "discord_voice_flowseal", true)
+            .expect("flag should apply");
+        assert_eq!(label, "Discord Voice · Flowseal");
+        assert!(settings.discord_voice_flowseal);
+
+        apply_setting_flag(&mut settings, "discord_voice_flowseal", false)
+            .expect("flag should turn off");
+        assert!(!settings.discord_voice_flowseal);
+
+        assert!(apply_setting_flag(&mut settings, "unknown_flag", true).is_err());
+    }
+
+    #[test]
+    fn manual_retest_restores_previous_strategy_and_activity_while_recommending_winner() {
+        // Пользователь был на ALT 4 с активным обходом; по HTTPS победил ALT 5
+        let active_retest =
+            decide_benchmark_post_action(false, Some(StrategyId::Alt5), StrategyId::Alt4, true);
+        assert_eq!(
+            active_retest,
+            BenchmarkPostAction {
+                auto_apply_winner: false,
+                restore_previous: true,
+                persist_first_run_completion: false,
+                target_strategy_after_run: StrategyId::Alt4,
+                should_start_engine: true,
+            }
+        );
+
+        // Пользователь был на ALT 4 в остановленном состоянии; по HTTPS победил ALT 5
+        let idle_retest =
+            decide_benchmark_post_action(false, Some(StrategyId::Alt5), StrategyId::Alt4, false);
+        assert_eq!(
+            idle_retest,
+            BenchmarkPostAction {
+                auto_apply_winner: false,
+                restore_previous: true,
+                persist_first_run_completion: false,
+                target_strategy_after_run: StrategyId::Alt4,
+                should_start_engine: false,
+            }
+        );
+
+        // Отменённый или неудачный ручной тест также восстанавливает ALT 4 и прежнюю активность
+        let cancelled_retest =
+            decide_benchmark_post_action(false, None, StrategyId::Alt4, true);
+        assert_eq!(
+            cancelled_retest,
+            BenchmarkPostAction {
+                auto_apply_winner: false,
+                restore_previous: true,
+                persist_first_run_completion: false,
+                target_strategy_after_run: StrategyId::Alt4,
+                should_start_engine: true,
+            }
+        );
+    }
+
+    #[test]
+    fn clean_first_launch_auto_applies_winner_and_marks_completion() {
+        assert!(is_clean_first_run_benchmark_allowed(
+            true, false, false, None
+        ));
+
+        let first_run_win =
+            decide_benchmark_post_action(true, Some(StrategyId::Alt3), StrategyId::Preset2, false);
+        assert_eq!(
+            first_run_win,
+            BenchmarkPostAction {
+                auto_apply_winner: true,
+                restore_previous: false,
+                persist_first_run_completion: true,
+                target_strategy_after_run: StrategyId::Alt3,
+                should_start_engine: true,
+            }
+        );
+
+        let first_run_cancelled =
+            decide_benchmark_post_action(true, None, StrategyId::Preset2, false);
+        assert_eq!(
+            first_run_cancelled,
+            BenchmarkPostAction {
+                auto_apply_winner: false,
+                restore_previous: true,
+                persist_first_run_completion: true,
+                target_strategy_after_run: StrategyId::Preset2,
+                should_start_engine: false,
+            }
+        );
+    }
+
+    #[test]
+    fn upgrade_preserves_working_alt4_extended_settings_and_blocks_first_run_auto_apply() {
+        let mut settings = Settings::default();
+        settings.strategy_id = StrategyId::Alt4;
+        settings.driver_mode = DriverMode::Extended;
+        settings.game_filter = true;
+        settings.use_youtube_hostlist = false;
+        settings.onboarding_completed_version = Some("0.2.1".to_string());
+        settings.intro_shown_install_id = Some("inst-021".to_string());
+        settings.initial_benchmark_completed = true;
+
+        let new_install_id = effective_intro_install_id(Some("inst-022"), "0.2.2");
+
+        // Заставка для 0.2.2 покажется, но автотест и автоприменение заблокированы
+        assert!(compute_should_show_intro(
+            false,
+            settings.intro_shown_install_id.as_deref(),
+            &new_install_id
+        ));
+        assert!(!compute_should_run_initial_benchmark(
+            false,
+            true,
+            settings.initial_benchmark_completed,
+            settings.onboarding_completed_version.as_deref()
+        ));
+        assert!(!is_clean_first_run_benchmark_allowed(
+            true,
+            true,
+            settings.initial_benchmark_completed,
+            settings.onboarding_completed_version.as_deref()
+        ));
+        // Даже без флага initial_benchmark_completed наличие settings.json на диске защищает настройки
+        assert!(!is_clean_first_run_benchmark_allowed(
+            true, false, true, None
+        ));
+        assert!(!is_clean_first_run_benchmark_allowed(
+            true, true, false, None
+        ));
+
+        // Проверка сохранения рабочих параметров пользователя
+        assert_eq!(settings.strategy_id, StrategyId::Alt4);
+        assert_eq!(settings.driver_mode, DriverMode::Extended);
+        assert!(settings.game_filter);
+        assert!(!settings.use_youtube_hostlist);
+        assert!(!settings.discord_voice_flowseal);
     }
 }

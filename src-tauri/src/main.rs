@@ -20,13 +20,14 @@ use crate::models::{
     StrategyInfo, UpdateInfo, WindowDisplayState,
 };
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SettingFlag {
     AutoConnect,
     MinimizeToTray,
     StartMinimized,
     GameFilter,
+    DiscordVoiceFlowseal,
     UseYoutubeHostlist,
 }
 
@@ -37,6 +38,7 @@ impl SettingFlag {
             SettingFlag::MinimizeToTray => "minimize_to_tray",
             SettingFlag::StartMinimized => "start_minimized",
             SettingFlag::GameFilter => "game_filter",
+            SettingFlag::DiscordVoiceFlowseal => "discord_voice_flowseal",
             SettingFlag::UseYoutubeHostlist => "use_youtube_hostlist",
         }
     }
@@ -421,5 +423,17 @@ mod tests {
         assert!(should_hide_on_boot(true, false, true));
         assert!(should_hide_on_boot(false, false, true));
         assert!(!should_hide_on_boot(false, false, false));
+    }
+
+    #[test]
+    fn setting_flag_deserializes_discord_voice_flowseal() {
+        let parsed: SettingFlag =
+            serde_json::from_str("\"discord_voice_flowseal\"").expect("deserialize");
+        assert_eq!(parsed, SettingFlag::DiscordVoiceFlowseal);
+        assert_eq!(parsed.as_str(), "discord_voice_flowseal");
+
+        let game: SettingFlag = serde_json::from_str("\"game_filter\"").expect("deserialize");
+        assert_eq!(game, SettingFlag::GameFilter);
+        assert_eq!(game.as_str(), "game_filter");
     }
 }

@@ -93,6 +93,39 @@ foreach ($rel in $requiredRelativeFiles) {
     Copy-BundleFile -SourceRoot $winwsSrc -DestRoot $engineDir -RelPath $rel
 }
 
+# Локальные бинарные blob-файлы Flowseal для Discord Voice / Discord Media (с проверкой SHA-256)
+$flowsealVendorFiles = @(
+    @{
+        SourceRel      = "vendor/flowseal/ACTIVE_DISCORD_UDP.bin"
+        DestRel        = "files/ACTIVE_DISCORD_UDP.bin"
+        ExpectedSha256 = "2FE18B3BD20807D36704D0B072092EE49AE84EDCA907A4420AB9A0F0F28FDDCF"
+    },
+    @{
+        SourceRel      = "vendor/flowseal/tls_clienthello_www_google_com.bin"
+        DestRel        = "files/tls_clienthello_www_google_com.bin"
+        ExpectedSha256 = "936C2BEE4CFB80AA3C426B2DCBCC834B3FBCD1ADB17172959DC569C73A14275C"
+    }
+)
+
+Write-Host "==> Проверка SHA-256 и копирование blob-файлов Flowseal"
+foreach ($item in $flowsealVendorFiles) {
+    $src = Join-Path $repoRoot ($item.SourceRel -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "Обязательный файл Flowseal отсутствует: $($item.SourceRel)"
+    }
+    $actualSha256 = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToUpperInvariant()
+    $expectedSha256 = $item.ExpectedSha256.ToUpperInvariant()
+    if ($actualSha256 -ne $expectedSha256) {
+        throw "Несовпадение SHA-256 для $($item.SourceRel): ожидалось $expectedSha256, получено $actualSha256"
+    }
+    $dst = Join-Path $engineDir ($item.DestRel -replace '/', '\')
+    $dstParent = Split-Path -Path $dst -Parent
+    if (-not (Test-Path -LiteralPath $dstParent)) {
+        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $src -Destination $dst -Force
+}
+
 # Копируем дополнительные рантайм-DLL Cygwin из корня zapret-winws (если winws2.exe зависит от них)
 $extraDlls = Get-ChildItem -Path $winwsSrc -File -Filter "*.dll" | Where-Object {
     $_.Name -ine "WinDivert.dll" -and $_.Name -ine "cygwin1.dll"

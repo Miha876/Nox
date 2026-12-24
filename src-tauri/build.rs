@@ -8,7 +8,7 @@ mod icon_gen;
 const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
-    version="0.2.1.0"
+    version="0.2.2.0"
     processorArchitecture="amd64"
     name="io.github.miha876.nox"
     type="win32"
