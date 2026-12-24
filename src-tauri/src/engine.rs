@@ -175,6 +175,89 @@ impl LogStore {
     }
 }
 
+/// Сопоставляет список имён запущенных процессов с известными VPN/прокси/DPI-клиентами,
+/// которые могут конфликтовать с `winws2` при активном TUN-режиме или перехвате WinDivert.
+/// Фоновые службы (`warp-svc.exe`, `amneziavpn-service.exe`) намеренно исключены.
+pub fn match_conflicting_vpn_names<I, S>(process_names: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut found: Vec<String> = Vec::new();
+    for raw_name in process_names {
+        let lower = raw_name.as_ref().trim().to_ascii_lowercase();
+        let label = match lower.as_str() {
+            "happ.exe" | "happ-desktop.exe" => Some("Happ"),
+            "v2rayn.exe" => Some("v2rayN"),
+            "v2ray.exe" => Some("v2ray"),
+            "xray.exe" => Some("Xray"),
+            "sing-box.exe" => Some("sing-box"),
+            "hiddify.exe" | "hiddifynext.exe" => Some("Hiddify"),
+            "nekobox.exe" | "nekobox_core.exe" => Some("NekoBox"),
+            "nekoray.exe" => Some("NekoRay"),
+            "clash-verge.exe" => Some("Clash Verge"),
+            "mihomo.exe" => Some("Clash / Mihomo"),
+            "flclash.exe" => Some("FlClash"),
+            "amneziavpn.exe" => Some("AmneziaVPN"),
+            "wireguard.exe" => Some("WireGuard"),
+            "outline.exe" => Some("Outline"),
+            "openvpn.exe" => Some("OpenVPN"),
+            "winws.exe" => Some("zapret (winws)"),
+            "goodbyedpi.exe" => Some("GoodbyeDPI"),
+            _ => None,
+        };
+        if let Some(name) = label {
+            if !found.iter().any(|existing| existing == name) {
+                found.push(name.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// Возвращает список запущенных на системе VPN/прокси/DPI-клиентов, которые могут мешать Nox.
+pub fn detect_conflicting_vpns() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+
+        let mut names = Vec::new();
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+                return names;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+            if Process32FirstW(snapshot, &mut entry) != 0 {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    names.push(String::from_utf16_lossy(&entry.szExeFile[..len]));
+                    if Process32NextW(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snapshot);
+        }
+        match_conflicting_vpn_names(names)
+    }
+
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 struct RuntimeState {
     status: EngineStatus,
     pid: Option<u32>,
@@ -194,6 +277,7 @@ struct RuntimeState {
     initial_benchmark_handled_in_session: bool,
     last_benchmark_report: Option<BenchmarkReport>,
     available_update: Option<UpdateInfo>,
+    conflicting_vpns: Vec<String>,
 }
 
 /// Возвращает стабильный идентификатор установки для показа заставки:
@@ -379,6 +463,7 @@ impl RuntimeState {
             should_show_intro,
             should_run_initial_benchmark,
             has_benchmark_report: self.last_benchmark_report.is_some(),
+            conflicting_vpns: self.conflicting_vpns.clone(),
         }
     }
 }
@@ -468,6 +553,7 @@ impl AppState {
                 initial_benchmark_handled_in_session: false,
                 last_benchmark_report: None,
                 available_update: None,
+                conflicting_vpns: Vec::new(),
             })),
             process: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(LogStore::new())),
@@ -808,6 +894,7 @@ impl AppState {
         }
 
         let started_ms = now_epoch_ms();
+        let conflicts = detect_conflicting_vpns();
         {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             if st.generation != generation {
@@ -818,6 +905,7 @@ impl AppState {
             st.started_at_ms = Some(started_ms);
             st.last_error = None;
             st.last_exit_code = None;
+            st.conflicting_vpns = conflicts.clone();
         }
 
         self.push_log(
@@ -827,6 +915,19 @@ impl AppState {
             "активно",
             format!("Процесс winws2 запущен (PID {pid})"),
         );
+        if !conflicts.is_empty() {
+            self.push_log(
+                app,
+                "sys",
+                "warn",
+                "VPN",
+                format!(
+                    "Обнаружен запущенный VPN или другой обход: {} — при включённом TUN возможен конфликт с Nox",
+                    conflicts.join(", ")
+                ),
+            );
+            let _ = app.emit("nox://vpn-conflict", &conflicts);
+        }
         self.emit_state(app);
         self.spawn_exit_monitor(app.clone(), generation, pid);
 
@@ -846,6 +947,7 @@ impl AppState {
             st.started_at_ms = None;
             st.last_error = Some(message.clone());
             st.last_exit_code = exit_code;
+            st.conflicting_vpns.clear();
         }
         self.push_log(app, "core", "err", "ошибка", message.clone());
         self.emit_state(app);
@@ -961,6 +1063,7 @@ impl AppState {
             st.started_at_ms = None;
             st.last_error = None;
             st.last_exit_code = None;
+            st.conflicting_vpns.clear();
         }
 
         if let Some(pid) = stopped_pid {
@@ -1355,6 +1458,7 @@ impl AppState {
             st.started_at_ms = None;
             st.last_error = None;
             st.last_exit_code = None;
+            st.conflicting_vpns.clear();
             self.benchmark_cancel.store(false, Ordering::SeqCst);
             drop(st);
 
@@ -2186,5 +2290,26 @@ mod tests {
         assert_eq!(settings.driver_mode, DriverMode::Extended);
         assert!(settings.game_filter);
         assert!(!settings.use_youtube_hostlist);
+    }
+
+    #[test]
+    fn match_conflicting_vpn_names_detects_known_clients_and_ignores_background_services() {
+        let detected = match_conflicting_vpn_names([
+            "explorer.exe",
+            "Happ.exe",
+            "XRAY.EXE",
+            "happ-desktop.exe",
+            "v2rayN.exe",
+            "HiddifyNext.exe",
+            "warp-svc.exe",
+            "amneziavpn-service.exe",
+            "discord.exe",
+        ]);
+        assert_eq!(detected, vec!["Happ", "Xray", "v2rayN", "Hiddify"]);
+
+        assert!(match_conflicting_vpn_names(["chrome.exe", "warp-svc.exe", "winws2.exe"]).is_empty());
+
+        let legacy_bypass = match_conflicting_vpn_names(["winws.exe", "GoodbyeDPI.exe", "WINWS.EXE"]);
+        assert_eq!(legacy_bypass, vec!["zapret (winws)", "GoodbyeDPI"]);
     }
 }

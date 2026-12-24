@@ -39,7 +39,8 @@
     introRunToken: 0,
     pendingNavigation: null,
     pendingUpdate: null,
-    updateDismissed: false
+    updateDismissed: false,
+    lastVpnConflictSignature: ""
   };
 
   let uptimeInterval = null;
@@ -67,8 +68,8 @@
     activeStrategyDesc: document.getElementById("activeStrategyDesc"),
     quickAutostart: document.getElementById("quickAutostart"),
     quickAutostartDesc: document.getElementById("quickAutostartDesc"),
-    quickGameFilter: document.getElementById("quickGameFilter"),
-    quickGameFilterDesc: document.getElementById("quickGameFilterDesc"),
+    quickAutoConnect: document.getElementById("quickAutoConnect"),
+    quickAutoConnectDesc: document.getElementById("quickAutoConnectDesc"),
     navBar: document.getElementById("navBar"),
     navBtns: Array.from(document.querySelectorAll(".nav-btn")),
     views: {
@@ -259,7 +260,9 @@
 
     els.mainSwitch.disabled = engineLocked;
     els.openStrategyDrawer.disabled = engineLocked;
-    els.quickGameFilter.disabled = engineLocked || extendedMode;
+    if (els.quickAutoConnect) {
+      els.quickAutoConnect.disabled = isBench;
+    }
     els.btnSettingsBenchmark.disabled = engineLocked;
     els.btnDrawerRunBenchmark.disabled = engineLocked;
     els.btnResetSettings.disabled = engineLocked;
@@ -393,21 +396,22 @@
 
     const extendedMode = isExtendedDriverMode(snap.settings);
     const udpEffective = isUdpFilterEffective(snap.settings);
-    els.quickGameFilter.setAttribute("aria-checked", String(udpEffective));
-    if (extendedMode) {
-      els.quickGameFilterDesc.textContent = "Включён · Полный";
-      els.quickGameFilter.title = "В режиме «Полный» обход VPN всегда включён";
-    } else {
-      els.quickGameFilterDesc.textContent = snap.settings.game_filter
-        ? "Включён"
-        : "Для WireGuard";
-      els.quickGameFilter.removeAttribute("title");
+    if (els.quickAutoConnect && els.quickAutoConnectDesc) {
+      const autoConnectOn = Boolean(snap.settings.auto_connect);
+      els.quickAutoConnect.setAttribute("aria-checked", String(autoConnectOn));
+      els.quickAutoConnectDesc.textContent = autoConnectOn ? "Включать сразу" : "Вручную";
     }
 
     if (els.settingGameFilterHint) {
       els.settingGameFilterHint.textContent = extendedMode
         ? "Всегда включён в режиме «Полный»"
         : "Для подключения к VPN на базе WireGuard";
+    }
+
+    if (snap.status !== "active") {
+      state.lastVpnConflictSignature = "";
+    } else if (Array.isArray(snap.conflicting_vpns) && snap.conflicting_vpns.length > 0) {
+      notifyVpnConflict(snap.conflicting_vpns);
     }
 
     els.settingRows.forEach((row) => {
@@ -1656,7 +1660,9 @@
     if (e.target === els.autostartModalBackdrop) closeAutostartModal();
   });
 
-  els.quickGameFilter.addEventListener("click", () => handleToggleSetting("game_filter"));
+  if (els.quickAutoConnect) {
+    els.quickAutoConnect.addEventListener("click", () => handleToggleSetting("auto_connect"));
+  }
   els.settingRows.forEach((row) => {
     row.addEventListener("click", () => handleToggleSetting(row.dataset.setting));
   });
@@ -1782,6 +1788,18 @@
     }
   });
 
+  function notifyVpnConflict(names) {
+    if (!Array.isArray(names) || !names.length) return;
+    const sig = names.join(",");
+    if (state.lastVpnConflictSignature === sig) return;
+    state.lastVpnConflictSignature = sig;
+    showToast(
+      `Конфликт с VPN: ${names.join(", ")}`,
+      "Запущенный VPN может мешать работе Nox. Отключите его, если сайты или звонки не открываются.",
+      true
+    );
+  }
+
   /* Bootstrap */
   async function init() {
     buildDialTicks();
@@ -1789,6 +1807,9 @@
     if (listen) {
       await listen("nox://state", (event) => {
         renderSnapshot(event.payload);
+      });
+      await listen("nox://vpn-conflict", (event) => {
+        notifyVpnConflict(event.payload);
       });
       await listen("nox://log", (event) => {
         state.logs.push(event.payload);

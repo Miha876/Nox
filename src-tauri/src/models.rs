@@ -351,6 +351,7 @@ pub struct StateSnapshot {
     pub should_show_intro: bool,
     pub should_run_initial_benchmark: bool,
     pub has_benchmark_report: bool,
+    pub conflicting_vpns: Vec<String>,
 }
 
 #[cfg(test)]
