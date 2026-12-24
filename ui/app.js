@@ -19,10 +19,21 @@
     view: "home",
     logFilter: "all",
     unreadLogs: false,
-    busy: false
+    busy: false,
+    benchmarkRunning: false,
+    benchmarkFirstRun: false,
+    benchmarkCancelling: false,
+    benchmarkOverlayOpen: false,
+    lastReport: null,
+    expandedStrategies: new Set(),
+    introActive: false,
+    introSkipped: false,
+    pendingUpdate: null,
+    updateDismissed: false
   };
 
   let uptimeInterval = null;
+  let introTimer = null;
 
   const els = {
     stage: document.getElementById("stage"),
@@ -61,10 +72,13 @@
     drawerBackdrop: document.getElementById("drawerBackdrop"),
     strategyDrawer: document.getElementById("strategyDrawer"),
     closeStrategyDrawer: document.getElementById("closeStrategyDrawer"),
+    btnDrawerRunBenchmark: document.getElementById("btnDrawerRunBenchmark"),
+    btnDrawerShowReport: document.getElementById("btnDrawerShowReport"),
     strategyList: document.getElementById("strategyList"),
     settingAutostart: document.getElementById("settingAutostart"),
     settingRows: Array.from(document.querySelectorAll("[data-setting]")),
     driverBtns: Array.from(document.querySelectorAll("[data-driver]")),
+    btnSettingsBenchmark: document.getElementById("btnSettingsBenchmark"),
     btnVerifyIntegrity: document.getElementById("btnVerifyIntegrity"),
     btnResetSettings: document.getElementById("btnResetSettings"),
     logConsole: document.getElementById("logConsole"),
@@ -76,6 +90,34 @@
     autostartModalBackdrop: document.getElementById("autostartModalBackdrop"),
     btnCancelAutostart: document.getElementById("btnCancelAutostart"),
     btnConfirmAutostart: document.getElementById("btnConfirmAutostart"),
+    introOverlay: document.getElementById("introOverlay"),
+    btnSkipIntro: document.getElementById("btnSkipIntro"),
+    benchmarkOverlay: document.getElementById("benchmarkOverlay"),
+    benchmarkTitle: document.getElementById("benchmarkTitle"),
+    benchmarkSubtitle: document.getElementById("benchmarkSubtitle"),
+    btnCloseBenchmark: document.getElementById("btnCloseBenchmark"),
+    benchmarkRunningPane: document.getElementById("benchmarkRunningPane"),
+    benchmarkResultsPane: document.getElementById("benchmarkResultsPane"),
+    benchCurrentStrat: document.getElementById("benchCurrentStrat"),
+    benchStepBadge: document.getElementById("benchStepBadge"),
+    benchPhaseText: document.getElementById("benchPhaseText"),
+    benchPercent: document.getElementById("benchPercent"),
+    benchProgressBar: document.getElementById("benchProgressBar"),
+    benchProgressFill: document.getElementById("benchProgressFill"),
+    benchLiveList: document.getElementById("benchLiveList"),
+    btnCancelBenchmark: document.getElementById("btnCancelBenchmark"),
+    benchSummaryBanner: document.getElementById("benchSummaryBanner"),
+    benchSummaryTitle: document.getElementById("benchSummaryTitle"),
+    benchSummaryMeta: document.getElementById("benchSummaryMeta"),
+    benchResultsList: document.getElementById("benchResultsList"),
+    btnRetestBenchmark: document.getElementById("btnRetestBenchmark"),
+    btnDoneBenchmark: document.getElementById("btnDoneBenchmark"),
+    updateModalBackdrop: document.getElementById("updateModalBackdrop"),
+    updateCurrentVer: document.getElementById("updateCurrentVer"),
+    updateLatestVer: document.getElementById("updateLatestVer"),
+    updateReleaseMeta: document.getElementById("updateReleaseMeta"),
+    btnUpdateLater: document.getElementById("btnUpdateLater"),
+    btnUpdateOpen: document.getElementById("btnUpdateOpen"),
     toastHost: document.getElementById("toastHost")
   };
 
@@ -181,11 +223,39 @@
 
     const strat = getStrategy(snap.settings.strategy_id);
     const driverLabel = DRIVER_LABELS[snap.settings.driver_mode] || DRIVER_LABELS.balanced;
+    const isBench = Boolean(snap.benchmark_running);
+    state.benchmarkRunning = isBench;
 
-    els.stage.dataset.state = snap.status;
-    els.mainSwitch.setAttribute("aria-pressed", String(snap.status === "active" || snap.status === "connecting"));
+    els.stage.dataset.state = isBench ? "connecting" : snap.status;
+    els.mainSwitch.setAttribute(
+      "aria-pressed",
+      String(!isBench && (snap.status === "active" || snap.status === "connecting"))
+    );
 
-    if (snap.status === "idle") {
+    // Блокируем конфликтующие кнопки на время тестирования стратегий ALT
+    els.mainSwitch.disabled = isBench || state.busy;
+    els.openStrategyDrawer.disabled = isBench;
+    els.quickGameFilter.disabled = isBench;
+    els.btnSettingsBenchmark.disabled = isBench;
+    els.btnDrawerRunBenchmark.disabled = isBench;
+    els.btnResetSettings.disabled = isBench;
+    els.driverBtns.forEach((btn) => {
+      btn.disabled = isBench;
+    });
+    els.settingRows.forEach((row) => {
+      const key = row.dataset.setting;
+      if (key === "game_filter" || key === "use_youtube_hostlist") {
+        row.disabled = isBench;
+      }
+    });
+
+    if (isBench) {
+      els.mainSwitch.setAttribute("aria-label", "Идёт тестирование стратегий ALT");
+      els.statusHeadline.textContent = "Тест стратегий…";
+      els.statusMeta.textContent = "Последовательная проверка 6 профилей ALT";
+      els.metricPid.textContent = "тест";
+      els.engineStatusText.textContent = "winws2 · тест ALT…";
+    } else if (snap.status === "idle") {
       els.mainSwitch.setAttribute("aria-label", "Включить обход zapret2");
       els.statusHeadline.textContent = "Остановлен";
       els.statusMeta.textContent = "Нажмите, чтобы запустить winws2";
@@ -220,6 +290,12 @@
     els.activeStrategyDesc.textContent = strat.desc;
     renderStrategyList();
 
+    const hasReport = Boolean(
+      (state.lastReport && state.lastReport.results && state.lastReport.results.length > 0) ||
+      snap.has_benchmark_report
+    );
+    els.btnDrawerShowReport.hidden = !hasReport;
+
     // Quick tiles & Settings
     const autostartOn = Boolean(snap.autostart_enabled);
     els.quickAutostart.setAttribute("aria-checked", String(autostartOn));
@@ -245,7 +321,7 @@
 
     // About & integrity metadata
     const shortCommit = (snap.bundle_commit || "").slice(0, 10);
-    els.aboutBtn.textContent = `v${snap.app_version || "0.1.0"}`;
+    els.aboutBtn.textContent = `v${snap.app_version || "0.2.0"}`;
     els.aboutCommit.textContent = shortCommit || "12ca9245f2";
     els.aboutIntegrity.textContent = snap.integrity_ok ? "SHA-256 OK" : "Ошибка проверки";
     els.aboutUac.textContent = snap.is_elevated ? "Администратор" : "Ограниченные";
@@ -413,6 +489,441 @@
     els.autostartModalBackdrop.classList.remove("is-open");
   }
 
+  function prefersReducedMotion() {
+    return Boolean(
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
+  /* ================= INTRO & BENCHMARK UI ================= */
+  function openBenchmarkOverlay(mode) {
+    closeDrawer();
+    toggleAboutPopover(false);
+    state.benchmarkOverlayOpen = true;
+    els.benchmarkOverlay.classList.add("is-open");
+    els.benchmarkOverlay.setAttribute("aria-hidden", "false");
+
+    const isRunning = mode === "running";
+    els.benchmarkRunningPane.hidden = !isRunning;
+    els.benchmarkResultsPane.hidden = isRunning;
+    els.btnCloseBenchmark.hidden = isRunning;
+
+    if (isRunning) {
+      els.benchmarkTitle.textContent = state.benchmarkFirstRun
+        ? "Первичный подбор ALT"
+        : "Тестирование стратегий ALT";
+      els.benchmarkSubtitle.textContent = "Последовательный тест 6 профилей · 16 целей";
+      els.btnCancelBenchmark.disabled = false;
+      els.btnCancelBenchmark.textContent = state.benchmarkFirstRun
+        ? "Пропустить и отменить"
+        : "Отменить тест";
+    } else {
+      els.benchmarkTitle.textContent = "Результаты теста ALT";
+      els.benchmarkSubtitle.textContent = "Нажмите на профиль, чтобы раскрыть все 16 целей";
+    }
+  }
+
+  function closeBenchmarkOverlay() {
+    if (state.benchmarkRunning) return;
+    state.benchmarkOverlayOpen = false;
+    els.benchmarkOverlay.classList.remove("is-open");
+    els.benchmarkOverlay.setAttribute("aria-hidden", "true");
+    maybeShowUpdateModal();
+  }
+
+  function renderBenchmarkProgress(progress) {
+    if (!progress) return;
+    if (!state.benchmarkOverlayOpen) {
+      openBenchmarkOverlay("running");
+    }
+
+    const pct = Math.max(0, Math.min(100, Number(progress.overall_percent) || 0));
+    els.benchCurrentStrat.textContent = progress.current_strategy_name || "ALT";
+    els.benchStepBadge.textContent = `${progress.strategy_index || 1} / ${progress.strategy_total || 6}`;
+    els.benchPercent.textContent = `${pct}%`;
+    els.benchProgressFill.style.width = `${pct}%`;
+    els.benchProgressBar.setAttribute("aria-valuenow", String(pct));
+
+    if (state.benchmarkCancelling) {
+      els.benchPhaseText.textContent = "Отмена теста и восстановление профиля…";
+    } else if (progress.phase === "starting_engine") {
+      els.benchPhaseText.textContent = `Запуск winws2 (${progress.current_strategy_name})…`;
+    } else if (progress.phase === "probing") {
+      els.benchPhaseText.textContent = `Проверка целей: ${progress.target_completed} / ${progress.target_total}`;
+    } else if (progress.phase === "restoring") {
+      els.benchPhaseText.textContent = "Завершение и применение профиля…";
+    } else {
+      els.benchPhaseText.textContent = "Тестирование…";
+    }
+
+    const completed = Array.isArray(progress.completed_results) ? progress.completed_results : [];
+    els.benchLiveList.textContent = "";
+
+    if (!completed.length) {
+      const empty = document.createElement("div");
+      empty.className = "bench-live-empty";
+      empty.textContent = "Идёт проверка первого профиля…";
+      els.benchLiveList.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    completed.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "bench-live-row";
+
+      const name = document.createElement("span");
+      name.className = "bench-live-name";
+      name.textContent = item.strategy_name;
+
+      const metrics = document.createElement("span");
+      metrics.className = "bench-live-metrics";
+      if (!item.engine_started) {
+        metrics.textContent = "ошибка запуска";
+      } else {
+        const ms = item.avg_priority_http_ms ?? item.avg_http_ms;
+        const msLabel = ms ? `${ms} мс` : "—";
+        metrics.textContent = `DC ${item.discord_ok}/${item.discord_total} · YT ${item.youtube_ok}/${item.youtube_total} · ${msLabel}`;
+      }
+
+      row.appendChild(name);
+      row.appendChild(metrics);
+      frag.appendChild(row);
+    });
+    els.benchLiveList.appendChild(frag);
+    els.benchLiveList.scrollTop = els.benchLiveList.scrollHeight;
+  }
+
+  function metricClass(ok, total) {
+    if (total === 0) return "";
+    if (ok === total) return "is-ok";
+    if (ok > 0) return "is-warn";
+    return "is-err";
+  }
+
+  function renderBenchmarkReport(report) {
+    state.lastReport = report;
+    state.benchmarkRunning = false;
+    state.benchmarkCancelling = false;
+    state.expandedStrategies.clear();
+
+    openBenchmarkOverlay("results");
+
+    els.benchSummaryBanner.className = "bench-summary-banner";
+    const sec = Math.max(1, Math.round((report.duration_ms || 0) / 1000));
+    const prevName = getStrategy(report.previous_strategy_id).name;
+
+    if (report.winner_id && report.applied) {
+      els.benchSummaryBanner.classList.add("is-winner");
+      els.benchSummaryTitle.textContent = `Лучшая стратегия применена: ${report.winner_name}`;
+      const best = (report.results || []).find((r) => r.strategy_id === report.winner_id);
+      const ms = best ? (best.avg_priority_http_ms ?? best.avg_http_ms) : null;
+      const msPart = ms ? ` · ${ms} мс` : "";
+      els.benchSummaryMeta.textContent = best
+        ? `Discord ${best.discord_ok}/${best.discord_total} · YouTube ${best.youtube_ok}/${best.youtube_total} · Сайты ${best.other_http_ok}/${best.other_http_total}${msPart} · сохранено (${sec} с)`
+        : `Выбор сохранён в настройках (${sec} с)`;
+    } else if (report.cancelled) {
+      els.benchSummaryTitle.textContent = "Тестирование отменено";
+      els.benchSummaryMeta.textContent = `Восстановлен прежний профиль ${prevName}${report.previous_was_active ? " (обход снова запущен)" : ""}.`;
+    } else if (report.error) {
+      els.benchSummaryBanner.classList.add("is-warn");
+      els.benchSummaryTitle.textContent = "Тест не выполнен";
+      els.benchSummaryMeta.textContent = `${report.error}. Сохранён профиль ${prevName}.`;
+    } else {
+      els.benchSummaryBanner.classList.add("is-warn");
+      els.benchSummaryTitle.textContent = "Победитель не выбран";
+      els.benchSummaryMeta.textContent = `Ни один профиль не дал успешных HTTPS-проверок — восстановлен профиль ${prevName}.`;
+    }
+
+    renderBenchmarkTableRows(report);
+  }
+
+  function renderBenchmarkTableRows(report) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const rows = Array.isArray(report.results) ? report.results : [];
+    els.benchResultsList.textContent = "";
+
+    if (!rows.length) {
+      const empty = document.createElement("div");
+      empty.className = "bench-live-empty";
+      empty.textContent = "Нет завершённых проверок профилей ALT.";
+      els.benchResultsList.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    rows.forEach((item, index) => {
+      const isWinner = report.winner_id && item.strategy_id === report.winner_id;
+      const card = document.createElement("div");
+      card.className = "bench-result-card";
+      if (isWinner) card.classList.add("is-winner");
+      if (state.expandedStrategies.has(item.strategy_id)) card.classList.add("is-expanded");
+
+      const rowBtn = document.createElement("button");
+      rowBtn.type = "button";
+      rowBtn.className = "bench-row-btn";
+      rowBtn.setAttribute("aria-expanded", String(state.expandedStrategies.has(item.strategy_id)));
+
+      const nameCell = document.createElement("div");
+      nameCell.className = "bench-cell-name";
+
+      const rank = document.createElement("span");
+      rank.className = "bench-rank";
+      rank.textContent = `#${index + 1}`;
+
+      const stratName = document.createElement("span");
+      stratName.className = "bench-strat-name";
+      stratName.textContent = item.strategy_name;
+
+      nameCell.appendChild(rank);
+      nameCell.appendChild(stratName);
+
+      if (isWinner) {
+        const badge = document.createElement("span");
+        badge.className = "bench-winner-tag";
+        badge.textContent = "Лучший";
+        nameCell.appendChild(badge);
+      }
+
+      const dcCell = document.createElement("span");
+      dcCell.className = `bench-cell-num ${item.engine_started ? metricClass(item.discord_ok, item.discord_total) : "is-err"}`;
+      dcCell.textContent = item.engine_started ? `${item.discord_ok}/${item.discord_total}` : "сбой";
+
+      const ytCell = document.createElement("span");
+      ytCell.className = `bench-cell-num ${item.engine_started ? metricClass(item.youtube_ok, item.youtube_total) : "is-err"}`;
+      ytCell.textContent = item.engine_started ? `${item.youtube_ok}/${item.youtube_total}` : "—";
+
+      const otherCell = document.createElement("span");
+      otherCell.className = `bench-cell-num ${item.engine_started ? metricClass(item.other_http_ok, item.other_http_total) : "is-err"}`;
+      otherCell.textContent = item.engine_started ? `${item.other_http_ok}/${item.other_http_total}` : "—";
+
+      const msVal = item.avg_priority_http_ms ?? item.avg_http_ms;
+      const msCell = document.createElement("span");
+      msCell.className = "bench-cell-num";
+      msCell.textContent = msVal ? `${msVal} мс` : "—";
+
+      const chev = document.createElementNS(svgNS, "svg");
+      chev.setAttribute("class", "bench-chevron");
+      chev.setAttribute("viewBox", "0 0 16 16");
+      chev.setAttribute("fill", "none");
+      chev.setAttribute("aria-hidden", "true");
+      const chevPath = document.createElementNS(svgNS, "path");
+      chevPath.setAttribute("d", "M4 6.2 8 10.2 12 6.2");
+      chevPath.setAttribute("stroke", "currentColor");
+      chevPath.setAttribute("stroke-width", "1.5");
+      chevPath.setAttribute("stroke-linecap", "round");
+      chevPath.setAttribute("stroke-linejoin", "round");
+      chev.appendChild(chevPath);
+
+      rowBtn.appendChild(nameCell);
+      rowBtn.appendChild(dcCell);
+      rowBtn.appendChild(ytCell);
+      rowBtn.appendChild(otherCell);
+      rowBtn.appendChild(msCell);
+      rowBtn.appendChild(chev);
+
+      const details = document.createElement("div");
+      details.className = "bench-details";
+
+      const detailsTop = document.createElement("div");
+      detailsTop.className = "bench-details-top";
+
+      const detailSummary = document.createElement("span");
+      if (!item.engine_started) {
+        detailSummary.textContent = item.engine_error || "Не удалось запустить winws2";
+      } else {
+        const pingPart = item.avg_ping_ms ? `${item.avg_ping_ms} мс` : "—";
+        detailSummary.textContent = `HTTPS ${item.http_ok_total}/${item.http_total} · Ping ${item.ping_ok_total}/${item.ping_total} (${pingPart})`;
+      }
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "bench-apply-mini";
+      applyBtn.textContent = "Применить";
+      applyBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        await handleSelectStrategy(item.strategy_id);
+      });
+
+      detailsTop.appendChild(detailSummary);
+      detailsTop.appendChild(applyBtn);
+      details.appendChild(detailsTop);
+
+      const targetsList = document.createElement("div");
+      targetsList.className = "bench-targets-list";
+
+      (item.targets || []).forEach((t) => {
+        const tRow = document.createElement("div");
+        tRow.className = "bench-target-item";
+
+        const left = document.createElement("div");
+        left.className = "bench-target-left";
+
+        const tName = document.createElement("span");
+        tName.className = "bench-target-name";
+        tName.textContent = t.label;
+
+        const tHost = document.createElement("span");
+        tHost.className = "bench-target-host";
+        tHost.textContent = t.url || `PING ${t.host}`;
+
+        left.appendChild(tName);
+        left.appendChild(tHost);
+
+        const badges = document.createElement("div");
+        badges.className = "bench-target-badges";
+
+        if (t.kind === "https_and_ping") {
+          const httpBadge = document.createElement("span");
+          if (t.http_ok) {
+            httpBadge.className = "t-badge ok";
+            const codePart = t.http_status ? `${t.http_status}` : "TLS";
+            const msPart = t.http_ms ? ` · ${t.http_ms}мс` : "";
+            httpBadge.textContent = `${codePart}${msPart}`;
+          } else {
+            httpBadge.className = "t-badge err";
+            httpBadge.textContent = t.http_error || "HTTPS сбой";
+          }
+          badges.appendChild(httpBadge);
+        }
+
+        const pingBadge = document.createElement("span");
+        if (t.ping_ok && t.ping_ms) {
+          pingBadge.className = t.kind === "ping_only" ? "t-badge ok" : "t-badge muted";
+          pingBadge.textContent = `ping ${t.ping_ms}мс`;
+        } else {
+          pingBadge.className = "t-badge muted";
+          pingBadge.textContent = "ICMP —";
+        }
+        badges.appendChild(pingBadge);
+
+        tRow.appendChild(left);
+        tRow.appendChild(badges);
+        targetsList.appendChild(tRow);
+      });
+
+      details.appendChild(targetsList);
+
+      rowBtn.addEventListener("click", () => {
+        const expanded = card.classList.toggle("is-expanded");
+        rowBtn.setAttribute("aria-expanded", String(expanded));
+        if (expanded) {
+          state.expandedStrategies.add(item.strategy_id);
+        } else {
+          state.expandedStrategies.delete(item.strategy_id);
+        }
+      });
+
+      card.appendChild(rowBtn);
+      card.appendChild(details);
+      frag.appendChild(card);
+    });
+
+    els.benchResultsList.appendChild(frag);
+  }
+
+  async function startAltBenchmark(isFirstRun) {
+    if (state.benchmarkRunning) return;
+    state.benchmarkFirstRun = Boolean(isFirstRun);
+    state.benchmarkCancelling = false;
+    state.benchmarkRunning = true;
+
+    els.benchCurrentStrat.textContent = "ALT";
+    els.benchStepBadge.textContent = "1 / 6";
+    els.benchPhaseText.textContent = "Подготовка запуска winws2…";
+    els.benchPercent.textContent = "0%";
+    els.benchProgressFill.style.width = "0%";
+    els.benchProgressBar.setAttribute("aria-valuenow", "0");
+    els.benchLiveList.textContent = "";
+    const waiting = document.createElement("div");
+    waiting.className = "bench-live-empty";
+    waiting.textContent = "Выполняется проверка первого профиля…";
+    els.benchLiveList.appendChild(waiting);
+
+    openBenchmarkOverlay("running");
+
+    try {
+      await callBackend("start_alt_benchmark", { isFirstRun: Boolean(isFirstRun) });
+    } catch (err) {
+      state.benchmarkRunning = false;
+      closeBenchmarkOverlay();
+      showToast("Не удалось запустить тест ALT", String(err), true);
+    }
+  }
+
+  async function handleCancelBenchmark() {
+    if (!state.benchmarkRunning || state.benchmarkCancelling) return;
+    state.benchmarkCancelling = true;
+    els.btnCancelBenchmark.disabled = true;
+    els.btnCancelBenchmark.textContent = "Отмена…";
+    els.benchPhaseText.textContent = "Отмена теста и восстановление профиля…";
+    try {
+      await callBackend("cancel_alt_benchmark");
+    } catch (err) {
+      showToast("Ошибка отмены теста", String(err), true);
+    }
+  }
+
+  function runFirstLaunchIntroAndBenchmark() {
+    state.introActive = true;
+    state.introSkipped = false;
+    els.introOverlay.classList.add("is-open");
+    els.introOverlay.setAttribute("aria-hidden", "false");
+
+    const dwellMs = prefersReducedMotion() ? 260 : 1250;
+    clearTimeout(introTimer);
+    introTimer = setTimeout(() => {
+      if (!state.introActive || state.introSkipped) return;
+      state.introActive = false;
+      els.introOverlay.classList.remove("is-open");
+      els.introOverlay.setAttribute("aria-hidden", "true");
+      startAltBenchmark(true);
+    }, dwellMs);
+  }
+
+  async function handleSkipIntro() {
+    clearTimeout(introTimer);
+    state.introSkipped = true;
+    state.introActive = false;
+    els.introOverlay.classList.remove("is-open");
+    els.introOverlay.setAttribute("aria-hidden", "true");
+    try {
+      const snap = await callBackend("skip_first_launch_onboarding");
+      renderSnapshot(snap);
+    } catch (_) {}
+    maybeShowUpdateModal();
+  }
+
+  /* ================= UPDATE NOTIFICATION MODAL ================= */
+  function maybeShowUpdateModal() {
+    if (!state.pendingUpdate || state.updateDismissed) return;
+    if (state.introActive || state.benchmarkOverlayOpen || state.benchmarkRunning) return;
+
+    const info = state.pendingUpdate;
+    els.updateCurrentVer.textContent = `v${info.current_version}`;
+    els.updateLatestVer.textContent = `v${info.latest_version}`;
+    els.updateReleaseMeta.textContent = info.release_name
+      ? `Доступен стабильный релиз: ${info.release_name}.`
+      : `Доступен новый стабильный релиз Nox v${info.latest_version} на GitHub.`;
+    els.updateModalBackdrop.classList.add("is-open");
+  }
+
+  function closeUpdateModal(dismiss) {
+    if (dismiss) {
+      state.updateDismissed = true;
+    }
+    els.updateModalBackdrop.classList.remove("is-open");
+  }
+
+  async function handleOpenReleasePage() {
+    closeUpdateModal(true);
+    try {
+      await callBackend("open_release_page");
+    } catch (err) {
+      showToast("Не удалось открыть браузер", String(err), true);
+    }
+  }
+
   async function callBackend(cmd, args) {
     if (!invoke) {
       throw new Error("Tauri IPC недоступен");
@@ -421,7 +932,7 @@
   }
 
   async function handleTogglePower() {
-    if (state.busy || !state.snapshot) return;
+    if (state.busy || state.benchmarkRunning || !state.snapshot) return;
     state.busy = true;
     els.mainSwitch.disabled = true;
     try {
@@ -434,11 +945,12 @@
       showToast("Ошибка winws2", String(err), true);
     } finally {
       state.busy = false;
-      els.mainSwitch.disabled = false;
+      els.mainSwitch.disabled = state.benchmarkRunning;
     }
   }
 
   async function handleSelectStrategy(strategyId) {
+    if (state.benchmarkRunning) return;
     closeDrawer();
     try {
       const snap = await callBackend("select_strategy", { strategyId });
@@ -451,7 +963,7 @@
   }
 
   async function handleDriverMode(driverMode) {
-    if (!state.snapshot || state.snapshot.settings.driver_mode === driverMode) return;
+    if (state.benchmarkRunning || !state.snapshot || state.snapshot.settings.driver_mode === driverMode) return;
     try {
       const snap = await callBackend("set_driver_mode", { driverMode });
       renderSnapshot(snap);
@@ -462,6 +974,7 @@
 
   async function handleToggleSetting(key) {
     if (!state.snapshot) return;
+    if (state.benchmarkRunning && (key === "game_filter" || key === "use_youtube_hostlist")) return;
     const nextVal = !Boolean(state.snapshot.settings[key]);
     try {
       const snap = await callBackend("update_setting", { key, value: nextVal });
@@ -545,6 +1058,30 @@
   els.openStrategyDrawer.addEventListener("click", openDrawer);
   els.closeStrategyDrawer.addEventListener("click", closeDrawer);
   els.drawerBackdrop.addEventListener("click", closeDrawer);
+  els.btnDrawerRunBenchmark.addEventListener("click", () => startAltBenchmark(false));
+  els.btnDrawerShowReport.addEventListener("click", async () => {
+    closeDrawer();
+    if (state.lastReport) {
+      renderBenchmarkReport(state.lastReport);
+      return;
+    }
+    try {
+      const rep = await callBackend("get_last_benchmark_report");
+      if (rep) renderBenchmarkReport(rep);
+    } catch (_) {}
+  });
+  els.btnSettingsBenchmark.addEventListener("click", () => startAltBenchmark(false));
+  els.btnSkipIntro.addEventListener("click", handleSkipIntro);
+  els.btnCancelBenchmark.addEventListener("click", handleCancelBenchmark);
+  els.btnCloseBenchmark.addEventListener("click", closeBenchmarkOverlay);
+  els.btnDoneBenchmark.addEventListener("click", closeBenchmarkOverlay);
+  els.btnRetestBenchmark.addEventListener("click", () => startAltBenchmark(false));
+
+  els.btnUpdateLater.addEventListener("click", () => closeUpdateModal(true));
+  els.btnUpdateOpen.addEventListener("click", handleOpenReleasePage);
+  els.updateModalBackdrop.addEventListener("click", (e) => {
+    if (e.target === els.updateModalBackdrop) closeUpdateModal(true);
+  });
 
   els.quickAutostart.addEventListener("click", handleAutostartClick);
   els.settingAutostart.addEventListener("click", handleAutostartClick);
@@ -638,7 +1175,11 @@
     if (e.key === "Escape") {
       closeDrawer();
       closeAutostartModal();
+      closeUpdateModal(true);
       toggleAboutPopover(false);
+      if (state.benchmarkOverlayOpen && !state.benchmarkRunning) {
+        closeBenchmarkOverlay();
+      }
     }
   });
 
@@ -662,21 +1203,50 @@
       await listen("nox://navigate", (event) => {
         if (event.payload && event.payload in els.views) {
           closeDrawer();
+          if (state.benchmarkOverlayOpen && !state.benchmarkRunning) {
+            closeBenchmarkOverlay();
+          }
           switchView(event.payload);
+        }
+      });
+      await listen("nox://benchmark-progress", (event) => {
+        renderBenchmarkProgress(event.payload);
+      });
+      await listen("nox://benchmark-finished", (event) => {
+        if (event.payload) {
+          renderBenchmarkReport(event.payload);
+        }
+      });
+      await listen("nox://update-available", (event) => {
+        if (event.payload) {
+          state.pendingUpdate = event.payload;
+          maybeShowUpdateModal();
         }
       });
     }
 
     try {
-      const [strategies, snap, logs] = await Promise.all([
+      const [strategies, snap, logs, lastReport, availableUpdate] = await Promise.all([
         callBackend("get_strategies"),
         callBackend("get_state"),
-        callBackend("get_logs")
+        callBackend("get_logs"),
+        callBackend("get_last_benchmark_report").catch(() => null),
+        callBackend("get_available_update").catch(() => null)
       ]);
       state.strategies = strategies || [];
       state.logs = logs || [];
+      state.lastReport = lastReport || null;
+      if (availableUpdate) {
+        state.pendingUpdate = availableUpdate;
+      }
       renderSnapshot(snap);
       renderLogs();
+
+      if (snap && snap.should_run_first_launch_flow) {
+        runFirstLaunchIntroAndBenchmark();
+      } else {
+        maybeShowUpdateModal();
+      }
     } catch (err) {
       showToast("Ошибка инициализации", String(err), true);
     }

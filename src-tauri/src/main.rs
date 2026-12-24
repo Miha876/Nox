@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod benchmark;
 mod config;
 mod engine;
 mod icon_gen;
@@ -8,12 +9,16 @@ mod integrity;
 mod models;
 mod strategies;
 mod tray;
+mod updater;
 
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
 use crate::engine::AppState;
-use crate::models::{DriverMode, IntegrityReport, LogEntry, StateSnapshot, StrategyId, StrategyInfo};
+use crate::models::{
+    BenchmarkReport, DriverMode, IntegrityReport, LogEntry, StateSnapshot, StrategyId,
+    StrategyInfo, UpdateInfo,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +157,61 @@ async fn verify_integrity(
 }
 
 #[tauri::command]
+async fn start_alt_benchmark(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    is_first_run: Option<bool>,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    let first_run = is_first_run.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || st.start_alt_benchmark(&app, first_run))
+        .await
+        .map_err(|e| format!("Внутренняя ошибка запуска теста ALT: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_alt_benchmark(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.cancel_alt_benchmark(&app)
+}
+
+#[tauri::command]
+async fn skip_first_launch_onboarding(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StateSnapshot, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || st.skip_first_launch_onboarding(&app))
+        .await
+        .map_err(|e| format!("Внутренняя ошибка пропуска приветствия: {e}"))?
+}
+
+#[tauri::command]
+fn get_last_benchmark_report(state: State<'_, AppState>) -> Option<BenchmarkReport> {
+    state.last_benchmark_report()
+}
+
+#[tauri::command]
+fn get_available_update(state: State<'_, AppState>) -> Option<UpdateInfo> {
+    state.available_update()
+}
+
+#[tauri::command]
+fn open_release_page(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    updater::open_releases_page_external()?;
+    state.push_log(
+        &app,
+        "sys",
+        "sys",
+        "релиз",
+        format!(
+            "Открыта официальная страница релиза: {}",
+            updater::GITHUB_LATEST_RELEASE_PAGE
+        ),
+    );
+    Ok(())
+}
+
+#[tauri::command]
 fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) {
     tray::hide_main_window(&app);
     state.push_log(&app, "sys", "sys", "трей", "Окно свёрнуто в область уведомлений");
@@ -176,7 +236,7 @@ where
 
 fn main() {
     let start_minimized_arg = launched_minimized_from_args(std::env::args().skip(1));
-    let app_state = AppState::initialize();
+    let app_state = AppState::initialize(start_minimized_arg);
     let app_state_for_exit = app_state.clone();
 
     let app = tauri::Builder::default()
@@ -207,6 +267,12 @@ fn main() {
             set_autostart,
             reset_settings,
             verify_integrity,
+            start_alt_benchmark,
+            cancel_alt_benchmark,
+            skip_first_launch_onboarding,
+            get_last_benchmark_report,
+            get_available_update,
+            open_release_page,
             hide_to_tray,
             quit_app,
         ])
@@ -230,11 +296,20 @@ fn main() {
                 tray::show_main_window(handle);
             }
 
-            if snap.settings.auto_connect {
+            if snap.settings.auto_connect && !snap.should_run_first_launch_flow {
                 let handle_clone = handle.clone();
                 let state_clone = state.clone();
                 std::thread::spawn(move || {
                     let _ = state_clone.start_engine(&handle_clone);
+                });
+            }
+
+            // Фоновая проверка обновлений GitHub Releases при каждом запуске (без автоскачивания)
+            {
+                let handle_clone = handle.clone();
+                let state_clone = state.clone();
+                std::thread::spawn(move || {
+                    state_clone.check_updates_background(&handle_clone);
                 });
             }
 

@@ -20,6 +20,9 @@ fn make_tray_icon(status: EngineStatus) -> Image<'static> {
 }
 
 fn make_tooltip(snap: &StateSnapshot) -> String {
+    if snap.benchmark_running {
+        return "Nox — Тестирование стратегий ALT…".to_string();
+    }
     match snap.status {
         EngineStatus::Active => format!(
             "Nox — Активен ({})",
@@ -37,14 +40,20 @@ fn build_tray_menu(app: &AppHandle, snap: &StateSnapshot) -> tauri::Result<Menu<
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
 
-    let status_text = match snap.status {
-        EngineStatus::Active => format!(
-            "Nox · Активен ({})",
-            snap.settings.strategy_id.display_name()
-        ),
-        EngineStatus::Connecting => "Nox · Запуск…".to_string(),
-        EngineStatus::Error => "Nox · Ошибка".to_string(),
-        EngineStatus::Idle => "Nox · Остановлен".to_string(),
+    let controls_enabled = !snap.benchmark_running;
+
+    let status_text = if snap.benchmark_running {
+        "Nox · Тест стратегий ALT…".to_string()
+    } else {
+        match snap.status {
+            EngineStatus::Active => format!(
+                "Nox · Активен ({})",
+                snap.settings.strategy_id.display_name()
+            ),
+            EngineStatus::Connecting => "Nox · Запуск…".to_string(),
+            EngineStatus::Error => "Nox · Ошибка".to_string(),
+            EngineStatus::Idle => "Nox · Остановлен".to_string(),
+        }
     };
 
     let header = MenuItem::with_id(app, "tray_status", status_text, false, None::<&str>)?;
@@ -63,12 +72,21 @@ fn build_tray_menu(app: &AppHandle, snap: &StateSnapshot) -> tauri::Result<Menu<
         None::<&str>,
     )?;
 
-    let power_label = match snap.status {
-        EngineStatus::Active | EngineStatus::Connecting => "Остановить обход",
-        EngineStatus::Idle | EngineStatus::Error => "Включить обход",
+    let power_label = if snap.benchmark_running {
+        "Идёт тест ALT…"
+    } else {
+        match snap.status {
+            EngineStatus::Active | EngineStatus::Connecting => "Остановить обход",
+            EngineStatus::Idle | EngineStatus::Error => "Включить обход",
+        }
     };
-    let toggle_power =
-        MenuItem::with_id(app, "tray_toggle_power", power_label, true, None::<&str>)?;
+    let toggle_power = MenuItem::with_id(
+        app,
+        "tray_toggle_power",
+        power_label,
+        controls_enabled,
+        None::<&str>,
+    )?;
 
     let mut strat_items = Vec::with_capacity(StrategyId::ALL.len());
     for strat in StrategyId::ALL {
@@ -78,7 +96,7 @@ fn build_tray_menu(app: &AppHandle, snap: &StateSnapshot) -> tauri::Result<Menu<
             app,
             id,
             strat.display_name(),
-            true,
+            controls_enabled,
             checked,
             None::<&str>,
         )?;
@@ -92,7 +110,7 @@ fn build_tray_menu(app: &AppHandle, snap: &StateSnapshot) -> tauri::Result<Menu<
         app,
         "tray_strategies",
         format!("Стратегия: {}", snap.settings.strategy_id.display_name()),
-        true,
+        controls_enabled,
         &strat_refs,
     )?;
 
@@ -197,8 +215,14 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
         "tray_toggle_power" => {
             let app_clone = app.clone();
             let state = app.state::<AppState>().inner().clone();
+            if state.is_benchmark_running() {
+                return;
+            }
             thread::spawn(move || {
                 let snap = state.snapshot();
+                if snap.benchmark_running {
+                    return;
+                }
                 match snap.status {
                     EngineStatus::Active | EngineStatus::Connecting => {
                         let _ = state.stop_engine(&app_clone);
@@ -225,6 +249,9 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
             {
                 let app_clone = app.clone();
                 let state = app.state::<AppState>().inner().clone();
+                if state.is_benchmark_running() {
+                    return;
+                }
                 thread::spawn(move || {
                     let _ = state.select_strategy(&app_clone, strat_id);
                 });

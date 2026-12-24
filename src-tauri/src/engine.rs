@@ -1,23 +1,26 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use tauri::{AppHandle, Emitter};
 
 use crate::autostart;
+use crate::benchmark::{self, HTTPS_TARGETS_COUNT, PING_TARGETS_COUNT, TOTAL_TARGETS_COUNT};
 use crate::config;
 use crate::integrity::{resolve_engine_dir, verify_engine_integrity};
 use crate::models::{
-    DriverMode, EngineStatus, IntegrityReport, LogEntry, Settings, StateSnapshot, StrategyId,
+    BenchmarkProgress, BenchmarkReport, DriverMode, EngineStatus, IntegrityReport, LogEntry,
+    Settings, StateSnapshot, StrategyId, StrategyTestResult, UpdateInfo,
 };
-use crate::strategies::{build_winws2_args, clean_win_path, BUNDLE_COMMIT};
+use crate::strategies::{all_strategies, build_winws2_args, clean_win_path, BUNDLE_COMMIT};
 use crate::tray;
+use crate::updater;
 
 const MAX_LOG_ENTRIES: usize = 300;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -184,6 +187,24 @@ struct RuntimeState {
     engine_dir: PathBuf,
     integrity: IntegrityReport,
     generation: u64,
+    benchmark_running: bool,
+    launched_minimized: bool,
+    first_launch_handled: bool,
+    last_benchmark_report: Option<BenchmarkReport>,
+    available_update: Option<UpdateInfo>,
+}
+
+/// Определяет, должен ли выполниться сценарий первого интерактивного запуска текущей версии.
+/// При автозапуске или старте свёрнутым в трей тест никогда не запускается автоматически.
+pub fn compute_first_launch_pending(
+    launched_minimized: bool,
+    first_launch_handled: bool,
+    onboarding_completed_version: Option<&str>,
+    current_version: &str,
+) -> bool {
+    !launched_minimized
+        && !first_launch_handled
+        && onboarding_completed_version != Some(current_version)
 }
 
 impl RuntimeState {
@@ -199,6 +220,13 @@ impl RuntimeState {
             "Проверка целостности не пройдена".to_string()
         };
 
+        let should_run_first_launch_flow = compute_first_launch_pending(
+            self.launched_minimized,
+            self.first_launch_handled,
+            self.settings.onboarding_completed_version.as_deref(),
+            APP_VERSION,
+        );
+
         StateSnapshot {
             status: self.status,
             pid: self.pid,
@@ -213,6 +241,9 @@ impl RuntimeState {
             engine_dir: clean_win_path(&self.engine_dir),
             app_version: APP_VERSION.to_string(),
             bundle_commit: BUNDLE_COMMIT.to_string(),
+            benchmark_running: self.benchmark_running,
+            should_run_first_launch_flow,
+            has_benchmark_report: self.last_benchmark_report.is_some(),
         }
     }
 }
@@ -223,15 +254,18 @@ pub struct AppState {
     inner: Arc<Mutex<RuntimeState>>,
     process: Arc<Mutex<Option<OwnedProcess>>>,
     logs: Arc<Mutex<LogStore>>,
+    benchmark_cancel: Arc<AtomicBool>,
+    engine_op_lock: Arc<Mutex<()>>,
 }
 
 impl AppState {
-    pub fn initialize() -> Self {
+    pub fn initialize(launched_minimized_arg: bool) -> Self {
         let (settings, cfg_warning) = config::load_settings();
         let engine_dir = resolve_engine_dir().unwrap_or_else(|_| PathBuf::from("engine"));
         let integrity = verify_engine_integrity(&engine_dir);
         let is_elevated = is_process_elevated();
         let autostart_enabled = autostart::is_autostart_enabled();
+        let hide_on_boot = launched_minimized_arg || settings.start_minimized;
 
         let state = Self {
             inner: Arc::new(Mutex::new(RuntimeState {
@@ -246,9 +280,16 @@ impl AppState {
                 engine_dir,
                 integrity: integrity.clone(),
                 generation: 0,
+                benchmark_running: false,
+                launched_minimized: hide_on_boot,
+                first_launch_handled: false,
+                last_benchmark_report: None,
+                available_update: None,
             })),
             process: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(LogStore::new())),
+            benchmark_cancel: Arc::new(AtomicBool::new(false)),
+            engine_op_lock: Arc::new(Mutex::new(())),
         };
 
         state.push_log_internal(
@@ -312,6 +353,39 @@ impl AppState {
             .expect("runtime lock poisoned")
             .settings
             .minimize_to_tray
+    }
+
+    pub fn is_benchmark_running(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("runtime lock poisoned")
+            .benchmark_running
+    }
+
+    pub fn last_benchmark_report(&self) -> Option<BenchmarkReport> {
+        self.inner
+            .lock()
+            .expect("runtime lock poisoned")
+            .last_benchmark_report
+            .clone()
+    }
+
+    pub fn available_update(&self) -> Option<UpdateInfo> {
+        self.inner
+            .lock()
+            .expect("runtime lock poisoned")
+            .available_update
+            .clone()
+    }
+
+    fn ensure_not_benchmarking(&self) -> Result<(), String> {
+        if self.is_benchmark_running() {
+            return Err(
+                "Идёт тестирование стратегий ALT — дождитесь завершения или отмените тест"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 
     pub fn logs(&self) -> Vec<LogEntry> {
@@ -400,9 +474,16 @@ impl AppState {
 
     /// Запускает собственный дочерний процесс `winws2.exe` после строгой проверки целостности.
     pub fn start_engine(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
+        self.ensure_not_benchmarking()?;
+        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+        self.ensure_not_benchmarking()?;
+        self.start_engine_inner(app)
+    }
+
+    fn start_engine_inner(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
         // Если уже работает наш процесс — предварительно остановим его чисто
         if self.has_running_process() {
-            let _ = self.stop_engine(app);
+            let _ = self.stop_engine_inner(app);
         }
 
         let (engine_dir, settings, is_elevated, generation) = {
@@ -679,6 +760,13 @@ impl AppState {
 
     /// Останавливает ТОЛЬКО собственный дочерний процесс `winws2.exe`.
     pub fn stop_engine(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
+        self.ensure_not_benchmarking()?;
+        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+        self.ensure_not_benchmarking()?;
+        self.stop_engine_inner(app)
+    }
+
+    fn stop_engine_inner(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
         let stopped_pid = self.stop_child_only();
 
         {
@@ -707,6 +795,7 @@ impl AppState {
 
     /// Тихая гарантированная остановка собственного процесса при завершении Nox.
     pub fn shutdown_sync(&self) {
+        self.benchmark_cancel.store(true, Ordering::SeqCst);
         let _ = self.stop_child_only();
     }
 
@@ -740,6 +829,10 @@ impl AppState {
         app: &AppHandle,
         strategy_id: StrategyId,
     ) -> Result<StateSnapshot, String> {
+        self.ensure_not_benchmarking()?;
+        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+        self.ensure_not_benchmarking()?;
+
         let (changed, was_active, settings) = {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             let changed = st.settings.strategy_id != strategy_id;
@@ -764,9 +857,12 @@ impl AppState {
                     "core",
                     "warn",
                     "перезапуск",
-                    format!("Перезапуск winws2 со стратегией {}", strategy_id.display_name()),
+                    format!(
+                        "Перезапуск winws2 со стратегией {}",
+                        strategy_id.display_name()
+                    ),
                 );
-                return self.start_engine(app);
+                return self.start_engine_inner(app);
             }
         }
 
@@ -779,6 +875,10 @@ impl AppState {
         app: &AppHandle,
         driver_mode: DriverMode,
     ) -> Result<StateSnapshot, String> {
+        self.ensure_not_benchmarking()?;
+        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+        self.ensure_not_benchmarking()?;
+
         let (changed, was_active, settings) = {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             let changed = st.settings.driver_mode != driver_mode;
@@ -798,7 +898,7 @@ impl AppState {
                 format!("Профиль перехвата: {}", driver_mode.label()),
             );
             if was_active {
-                return self.start_engine(app);
+                return self.start_engine_inner(app);
             }
         }
 
@@ -812,6 +912,15 @@ impl AppState {
         flag_name: &str,
         value: bool,
     ) -> Result<StateSnapshot, String> {
+        let affects_engine = matches!(flag_name, "game_filter" | "use_youtube_hostlist");
+        if affects_engine {
+            self.ensure_not_benchmarking()?;
+        }
+        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+        if affects_engine {
+            self.ensure_not_benchmarking()?;
+        }
+
         let (restart_needed, label, settings) = {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             let mut restart = false;
@@ -855,7 +964,7 @@ impl AppState {
         );
 
         if restart_needed {
-            return self.start_engine(app);
+            return self.start_engine_inner(app);
         }
 
         self.emit_state(app);
@@ -889,12 +998,22 @@ impl AppState {
     }
 
     pub fn reset_settings(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
-        let was_active = {
+        self.ensure_not_benchmarking()?;
+        let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+        self.ensure_not_benchmarking()?;
+
+        let (was_active, next_settings) = {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
-            st.settings = Settings::default();
-            matches!(st.status, EngineStatus::Active | EngineStatus::Connecting)
+            let preserved_onboarding = st.settings.onboarding_completed_version.clone();
+            let mut defaults = Settings::default();
+            defaults.onboarding_completed_version = preserved_onboarding;
+            st.settings = defaults.clone();
+            (
+                matches!(st.status, EngineStatus::Active | EngineStatus::Connecting),
+                defaults,
+            )
         };
-        config::save_settings(&Settings::default())?;
+        config::save_settings(&next_settings)?;
 
         self.push_log(
             app,
@@ -905,11 +1024,603 @@ impl AppState {
         );
 
         if was_active {
-            return self.start_engine(app);
+            return self.start_engine_inner(app);
         }
 
         self.emit_state(app);
         Ok(self.snapshot())
+    }
+
+    /// Завершает сценарий первого запуска 0.2.0 при ручном пропуске пользователем.
+    pub fn skip_first_launch_onboarding(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
+        let (settings, should_autoconnect) = {
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            st.first_launch_handled = true;
+            st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
+            let should_ac = st.settings.auto_connect
+                && !st.benchmark_running
+                && matches!(st.status, EngineStatus::Idle);
+            (st.settings.clone(), should_ac)
+        };
+
+        config::save_settings(&settings)?;
+        self.push_log(
+            app,
+            "sys",
+            "sys",
+            "старт",
+            "Автоматический подбор ALT при первом запуске пропущен пользователем",
+        );
+        self.emit_state(app);
+
+        if should_autoconnect {
+            let app_clone = app.clone();
+            let st_clone = self.clone();
+            thread::spawn(move || {
+                let _ = st_clone.start_engine(&app_clone);
+            });
+        }
+
+        Ok(self.snapshot())
+    }
+
+    /// Запрашивает отмену текущего тестирования стратегий ALT.
+    pub fn cancel_alt_benchmark(&self, app: &AppHandle) -> Result<(), String> {
+        if !self.is_benchmark_running() {
+            return Ok(());
+        }
+        self.benchmark_cancel.store(true, Ordering::SeqCst);
+        self.push_log(
+            app,
+            "sys",
+            "warn",
+            "тест ALT",
+            "Запрошена отмена тестирования — восстанавливаем прежний профиль…",
+        );
+        Ok(())
+    }
+
+    /// Запускает последовательный реальный тест всех 6 стратегий ALT в фоне.
+    pub fn start_alt_benchmark(&self, app: &AppHandle, is_first_run: bool) -> Result<(), String> {
+        let (prev_strategy, prev_was_active, base_settings, engine_dir, is_elevated) = {
+            let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            if st.benchmark_running {
+                return Err("Тестирование стратегий ALT уже выполняется".to_string());
+            }
+
+            let prev_strategy = st.settings.strategy_id;
+            let prev_was_active =
+                matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
+            let base_settings = st.settings.clone();
+            let engine_dir = st.engine_dir.clone();
+            let is_elevated = st.is_elevated;
+
+            st.benchmark_running = true;
+            if is_first_run {
+                st.first_launch_handled = true;
+            }
+            st.generation += 1;
+            st.status = EngineStatus::Idle;
+            st.pid = None;
+            st.started_at_ms = None;
+            st.last_error = None;
+            st.last_exit_code = None;
+            self.benchmark_cancel.store(false, Ordering::SeqCst);
+            drop(st);
+
+            let _ = self.stop_child_only();
+            (
+                prev_strategy,
+                prev_was_active,
+                base_settings,
+                engine_dir,
+                is_elevated,
+            )
+        };
+
+        self.push_log(
+            app,
+            "sys",
+            "sys",
+            "тест ALT",
+            format!(
+                "Запуск последовательного теста 6 стратегий ALT ({} целей: {} HTTPS + {} ping)",
+                TOTAL_TARGETS_COUNT, HTTPS_TARGETS_COUNT, PING_TARGETS_COUNT
+            ),
+        );
+        self.emit_state(app);
+
+        let app_clone = app.clone();
+        let state_clone = self.clone();
+        thread::spawn(move || {
+            state_clone.run_benchmark_worker(
+                &app_clone,
+                is_first_run,
+                prev_strategy,
+                prev_was_active,
+                base_settings,
+                engine_dir,
+                is_elevated,
+            );
+        });
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_benchmark_worker(
+        &self,
+        app: &AppHandle,
+        is_first_run: bool,
+        prev_strategy: StrategyId,
+        prev_was_active: bool,
+        base_settings: Settings,
+        engine_dir: PathBuf,
+        is_elevated: bool,
+    ) {
+        let started = Instant::now();
+        let strategies = all_strategies();
+        let total_strategies = strategies.len();
+        let mut results: Vec<StrategyTestResult> = Vec::with_capacity(total_strategies);
+        let mut fatal_error: Option<String> = None;
+
+        // Предстартовая проверка прав и целостности комплекта winws2
+        if cfg!(windows) && !is_elevated {
+            fatal_error = Some(
+                "Для тестирования стратегий ALT требуются права администратора (UAC)".to_string(),
+            );
+        } else {
+            let integrity = verify_engine_integrity(&engine_dir);
+            {
+                let mut st = self.inner.lock().expect("runtime lock poisoned");
+                st.integrity = integrity.clone();
+            }
+            if !integrity.ok {
+                let detail = integrity
+                    .errors
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Нарушена целостность комплекта winws2".to_string());
+                fatal_error = Some(format!(
+                    "Тест заблокирован проверкой целостности: {detail}"
+                ));
+            }
+        }
+
+        if fatal_error.is_none() {
+            for (idx, strat) in strategies.iter().enumerate() {
+                if self.benchmark_cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let step_num = idx + 1;
+                let base_pct = ((idx * 100) / total_strategies).min(99) as u8;
+                let _ = app.emit(
+                    "nox://benchmark-progress",
+                    &BenchmarkProgress {
+                        running: true,
+                        strategy_index: step_num,
+                        strategy_total: total_strategies,
+                        current_strategy_id: strat.id,
+                        current_strategy_name: strat.name.to_string(),
+                        phase: "starting_engine".to_string(),
+                        target_completed: 0,
+                        target_total: TOTAL_TARGETS_COUNT,
+                        overall_percent: base_pct,
+                        completed_results: results.clone(),
+                    },
+                );
+
+                let mut test_settings = base_settings.clone();
+                test_settings.strategy_id = strat.id;
+
+                match self.spawn_benchmark_winws2(&engine_dir, &test_settings) {
+                    Ok(pid) => {
+                        self.push_log(
+                            app,
+                            "core",
+                            "core",
+                            "тест ALT",
+                            format!(
+                                "[{step_num}/{total_strategies}] {} запущен (PID {pid}), проверка 16 целей…",
+                                strat.name
+                            ),
+                        );
+
+                        let completed_snapshot = results.clone();
+                        let app_ref = app.clone();
+                        let strat_id = strat.id;
+                        let strat_name = strat.name.to_string();
+
+                        let strat_result = benchmark::probe_all_targets_for_strategy(
+                            strat,
+                            &self.benchmark_cancel,
+                            move |done_targets| {
+                                let sub_units = idx * TOTAL_TARGETS_COUNT + done_targets;
+                                let total_units = total_strategies * TOTAL_TARGETS_COUNT;
+                                let pct = ((sub_units * 100) / total_units).min(99) as u8;
+                                let _ = app_ref.emit(
+                                    "nox://benchmark-progress",
+                                    &BenchmarkProgress {
+                                        running: true,
+                                        strategy_index: step_num,
+                                        strategy_total: total_strategies,
+                                        current_strategy_id: strat_id,
+                                        current_strategy_name: strat_name.clone(),
+                                        phase: "probing".to_string(),
+                                        target_completed: done_targets,
+                                        target_total: TOTAL_TARGETS_COUNT,
+                                        overall_percent: pct,
+                                        completed_results: completed_snapshot.clone(),
+                                    },
+                                );
+                            },
+                        );
+
+                        // Останавливаем собственный тестовый winws2 перед следующим профилем
+                        let _ = self.stop_child_only();
+
+                        if !self.benchmark_cancel.load(Ordering::SeqCst) {
+                            let ms_text = strat_result
+                                .avg_priority_http_ms
+                                .or(strat_result.avg_http_ms)
+                                .map(|m| format!("{m} мс"))
+                                .unwrap_or_else(|| "—".to_string());
+                            self.push_log(
+                                app,
+                                "sys",
+                                if strat_result.http_ok_total > 0 {
+                                    "ok"
+                                } else {
+                                    "warn"
+                                },
+                                "тест ALT",
+                                format!(
+                                    "{}: Discord {}/{}, YouTube {}/{}, остальные {}/{}, ping {}/{} ({ms_text})",
+                                    strat.name,
+                                    strat_result.discord_ok,
+                                    strat_result.discord_total,
+                                    strat_result.youtube_ok,
+                                    strat_result.youtube_total,
+                                    strat_result.other_http_ok,
+                                    strat_result.other_http_total,
+                                    strat_result.ping_ok_total,
+                                    strat_result.ping_total,
+                                ),
+                            );
+                            results.push(strat_result);
+                        }
+                    }
+                    Err(err_msg) => {
+                        let _ = self.stop_child_only();
+                        if !self.benchmark_cancel.load(Ordering::SeqCst) {
+                            self.push_log(
+                                app,
+                                "core",
+                                "err",
+                                "тест ALT",
+                                format!("{}: не удалось запустить winws2 — {err_msg}", strat.name),
+                            );
+                            results.push(benchmark::failed_engine_strategy_result(strat, err_msg));
+                        }
+                    }
+                }
+
+                // Короткая пауза между перезапусками драйвера WinDivert
+                for _ in 0..4 {
+                    if self.benchmark_cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+
+        // Гарантированно останавливаем собственный тестовый процесс winws2
+        let _ = self.stop_child_only();
+
+        let cancelled = self.benchmark_cancel.load(Ordering::SeqCst);
+        let all_tested = fatal_error.is_none() && results.len() == total_strategies;
+        let winner_id = if all_tested {
+            benchmark::rank_and_select_winner(&mut results, cancelled)
+        } else {
+            let _ = benchmark::rank_and_select_winner(&mut results, true);
+            None
+        };
+
+        let _ = app.emit(
+            "nox://benchmark-progress",
+            &BenchmarkProgress {
+                running: true,
+                strategy_index: total_strategies,
+                strategy_total: total_strategies,
+                current_strategy_id: winner_id.unwrap_or(prev_strategy),
+                current_strategy_name: winner_id
+                    .unwrap_or(prev_strategy)
+                    .display_name()
+                    .to_string(),
+                phase: "restoring".to_string(),
+                target_completed: TOTAL_TARGETS_COUNT,
+                target_total: TOTAL_TARGETS_COUNT,
+                overall_percent: 100,
+                completed_results: results.clone(),
+            },
+        );
+
+        let mut applied = false;
+        let mut restored_previous = false;
+        let mut final_winner_id = winner_id;
+
+        {
+            let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+
+            if let Some(best_id) = winner_id {
+                let settings_to_save = {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.benchmark_running = false;
+                    st.settings.strategy_id = best_id;
+                    if is_first_run {
+                        st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
+                    }
+                    st.settings.clone()
+                };
+
+                if let Err(e) = config::save_settings(&settings_to_save) {
+                    self.push_log(
+                        app,
+                        "sys",
+                        "warn",
+                        "конфиг",
+                        format!("Не удалось сохранить выбранную стратегию: {e}"),
+                    );
+                }
+
+                match self.start_engine_inner(app) {
+                    Ok(_) => {
+                        applied = true;
+                        self.push_log(
+                            app,
+                            "sys",
+                            "ok",
+                            "тест ALT",
+                            format!(
+                                "Лучшая стратегия {} сохранена и применена",
+                                best_id.display_name()
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        self.push_log(
+                            app,
+                            "core",
+                            "err",
+                            "тест ALT",
+                            format!(
+                                "Не удалось применить {}: {e}. Восстанавливаем прежний профиль {}",
+                                best_id.display_name(),
+                                prev_strategy.display_name()
+                            ),
+                        );
+                        final_winner_id = None;
+                        restored_previous = true;
+                        let fallback_settings = {
+                            let mut st = self.inner.lock().expect("runtime lock poisoned");
+                            st.settings.strategy_id = prev_strategy;
+                            st.settings.clone()
+                        };
+                        let _ = config::save_settings(&fallback_settings);
+                        if prev_was_active {
+                            let _ = self.start_engine_inner(app);
+                        } else {
+                            let _ = self.stop_engine_inner(app);
+                        }
+                    }
+                }
+            } else {
+                restored_previous = true;
+                let restored_settings = {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.benchmark_running = false;
+                    st.settings.strategy_id = prev_strategy;
+                    if is_first_run {
+                        st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
+                    }
+                    st.settings.clone()
+                };
+
+                if is_first_run {
+                    let _ = config::save_settings(&restored_settings);
+                }
+
+                if prev_was_active {
+                    let _ = self.start_engine_inner(app);
+                } else {
+                    let _ = self.stop_engine_inner(app);
+                }
+
+                let reason = if cancelled {
+                    format!(
+                        "Тест отменён; восстановлен прежний профиль {}",
+                        prev_strategy.display_name()
+                    )
+                } else if let Some(ref err) = fatal_error {
+                    err.clone()
+                } else {
+                    format!(
+                        "Успешных HTTPS-проверок не получено — победитель не выбран, сохранён профиль {}",
+                        prev_strategy.display_name()
+                    )
+                };
+
+                self.push_log(app, "sys", "warn", "тест ALT", reason);
+            }
+        }
+
+        let report = BenchmarkReport {
+            finished_at_ms: now_epoch_ms(),
+            duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            cancelled,
+            error: fatal_error,
+            winner_id: final_winner_id,
+            winner_name: final_winner_id.map(|id| id.display_name().to_string()),
+            applied,
+            restored_previous,
+            previous_strategy_id: prev_strategy,
+            previous_was_active: prev_was_active,
+            total_targets_per_strategy: TOTAL_TARGETS_COUNT,
+            https_targets_per_strategy: HTTPS_TARGETS_COUNT,
+            ping_targets_per_strategy: PING_TARGETS_COUNT,
+            results,
+        };
+
+        {
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            st.last_benchmark_report = Some(report.clone());
+        }
+
+        self.emit_state(app);
+        let _ = app.emit("nox://benchmark-finished", &report);
+    }
+
+    fn spawn_benchmark_winws2(
+        &self,
+        engine_dir: &Path,
+        test_settings: &Settings,
+    ) -> Result<u32, String> {
+        let _ = self.stop_child_only();
+
+        let winws2_exe = engine_dir.join("winws2.exe");
+        let args = build_winws2_args(engine_dir, test_settings);
+
+        let mut cmd = Command::new(&winws2_exe);
+        cmd.current_dir(engine_dir)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить winws2.exe: {e}"))?;
+
+        let pid = child.id();
+        let job = attach_child_to_job(&child);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        if let Some(stderr) = child.stderr.take() {
+            let err_buf = Arc::clone(&recent_stderr);
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    match reader.read_until(b'\n', &mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let text = String::from_utf8_lossy(&line).trim().to_string();
+                            if !text.is_empty() {
+                                if let Ok(mut list) = err_buf.lock() {
+                                    if list.len() >= 8 {
+                                        list.remove(0);
+                                    }
+                                    list.push(text);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        let generation = {
+            let mut st = self.inner.lock().expect("runtime lock poisoned");
+            st.generation += 1;
+            st.generation
+        };
+
+        {
+            let mut slot = self.process.lock().expect("process lock poisoned");
+            *slot = Some(OwnedProcess {
+                child,
+                pid,
+                generation,
+                stopping,
+                _job: job,
+            });
+        }
+
+        // Ждём ~650 мс: убеждаемся, что winws2 не упал на старте и фильтры WinDivert инициализировались
+        for _ in 0..13 {
+            if self.benchmark_cancel.load(Ordering::SeqCst) {
+                let _ = self.stop_child_only();
+                return Err("Тестирование отменено".to_string());
+            }
+            thread::sleep(Duration::from_millis(50));
+
+            let early_exit = {
+                let mut slot = self.process.lock().expect("process lock poisoned");
+                match slot.as_mut() {
+                    Some(proc_ref) if proc_ref.generation == generation => {
+                        match proc_ref.child.try_wait() {
+                            Ok(Some(status)) => {
+                                *slot = None;
+                                Some(status.code())
+                            }
+                            Ok(None) | Err(_) => None,
+                        }
+                    }
+                    _ => return Err("Тестовый запуск winws2 прерван".to_string()),
+                }
+            };
+
+            if let Some(code) = early_exit {
+                thread::sleep(Duration::from_millis(40));
+                let hint = recent_stderr
+                    .lock()
+                    .ok()
+                    .and_then(|l| l.last().cloned())
+                    .unwrap_or_default();
+                let code_str = code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "неизвестно".to_string());
+                return Err(if hint.is_empty() {
+                    format!("winws2 завершился на старте (код {code_str})")
+                } else {
+                    format!("winws2 завершился (код {code_str}): {hint}")
+                });
+            }
+        }
+
+        Ok(pid)
+    }
+
+    /// Фоновая проверка наличия более нового стабильного релиза на GitHub.
+    pub fn check_updates_background(&self, app: &AppHandle) {
+        if let Ok(Some(info)) = updater::check_latest_release(APP_VERSION) {
+            {
+                let mut st = self.inner.lock().expect("runtime lock poisoned");
+                st.available_update = Some(info.clone());
+            }
+            self.push_log(
+                app,
+                "sys",
+                "ok",
+                "релиз",
+                format!(
+                    "Доступна новая стабильная версия Nox v{} (текущая v{})",
+                    info.latest_version, info.current_version
+                ),
+            );
+            let _ = app.emit("nox://update-available", &info);
+        }
     }
 }
 
@@ -918,4 +1629,35 @@ fn now_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_launch_flow_runs_only_on_first_interactive_launch_of_version() {
+        assert!(compute_first_launch_pending(false, false, None, "0.2.0"));
+        assert!(compute_first_launch_pending(
+            false,
+            false,
+            Some("0.1.0"),
+            "0.2.0"
+        ));
+        assert!(!compute_first_launch_pending(
+            false,
+            false,
+            Some("0.2.0"),
+            "0.2.0"
+        ));
+        assert!(!compute_first_launch_pending(false, true, None, "0.2.0"));
+        // При автозапуске или запуске свёрнутым в трей тест не запускается
+        assert!(!compute_first_launch_pending(true, false, None, "0.2.0"));
+        assert!(!compute_first_launch_pending(
+            true,
+            false,
+            Some("0.1.0"),
+            "0.2.0"
+        ));
+    }
 }

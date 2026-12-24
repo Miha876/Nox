@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Nox · Cover</title>
+  <style>
+    :root {
+      color-scheme: dark;
+
+      /* Palette: Graphite & Violet Light (from ui/styles.css) */
+      --bg-stage: #090a0e;
+      --bg-window: #13141a;
+      --bg-window-top: #181a22;
+      --bg-surface: #1b1d26;
+      --bg-surface-hover: #222532;
+      --bg-surface-active: #272b3a;
+      --bg-inset: #101116;
+
+      --border-hairline: rgba(255, 255, 255, 0.075);
+      --border-strong: rgba(255, 255, 255, 0.13);
+      --border-rim: rgba(255, 255, 255, 0.16);
+
+      --violet-500: #8b5cf6;
+      --violet-400: #a78bfa;
+      --violet-300: #c4b5fd;
+      --violet-200: #ddd6fe;
+      --violet-700: #5b21b6;
+      --violet-900: #2e1065;
+      --violet-glow: rgba(139, 92, 246, 0.34);
+      --violet-soft: rgba(139, 92, 246, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.36);
+
+      --text-primary: #f1f2f7;
+      --text-secondary: #989cb0;
+      --text-muted: #64687c;
+
+      --signal-ok: #34d399;
+      --signal-warn: #fbbf24;
+      --signal-err: #f87171;
+
+      --font-ui: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+      --radius-lg: 14px;
+      --radius-md: 11px;
+      --radius-sm: 8px;
+      --radius-pill: 999px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 1440px;
+      height: 800px;
+      overflow: hidden;
+      background-color: #08090d;
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      user-select: none;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      padding: 0;
+    }
+
+    /* ================= 1440x800 COVER CANVAS ================= */
+    .cover {
+      position: relative;
+      width: 1440px;
+      height: 800px;
+      overflow: hidden;
+      background:
+        radial-gradient(58% 76% at 76% 42%, rgba(139, 92, 246, 0.14) 0%, rgba(91, 33, 182, 0.05) 38%, transparent 70%),
+        radial-gradient(48% 58% at 15% 22%, rgba(167, 139, 250, 0.08) 0%, transparent 64%),
+        radial-gradient(44% 52% at 34% 88%, rgba(109, 40, 217, 0.065) 0%, transparent 64%),
+        linear-gradient(132deg, #0b0c12 0%, #090a0f 48%, #0e1017 100%);
+    }
+
+    .cover::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(115% 115% at 50% 50%, transparent 58%, rgba(4, 5, 8, 0.56) 100%);
+      z-index: 2;
+    }
+
+    /* Violet Light-Line Artwork */
+    .bg-artwork {
+      position: absolute;
+      inset: 0;
+      width: 1440px;
+      height: 800px;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    /* Main Split Composition */
+    .cover-layout {
+      position: relative;
+      z-index: 5;
+      width: 100%;
+      height: 100%;
+      padding: 0 124px 0 118px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* ================= LEFT BRAND COLUMN ================= */
+    .brand-col {
+      width: 580px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding-bottom: 10px;
+    }
+
+    .hero-emblem-card {
+      position: relative;
+      width: 72px;
+      height: 72px;
+      border-radius: 20px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 34px;
+      background:
+        radial-gradient(110% 100% at 30% 15%, rgba(167, 139, 250, 0.24) 0%, rgba(28, 25, 45, 0.92) 56%, rgba(16, 17, 24, 0.98) 100%);
+      border: 1px solid rgba(196, 181, 253, 0.34);
+      box-shadow:
+        inset 0 1px 0 rgba(237, 233, 254, 0.32),
+        0 14px 36px rgba(0, 0, 0, 0.55),
+        0 0 38px rgba(139, 92, 246, 0.26);
+    }
+
+    .hero-emblem-card::before {
+      content: "";
+      position: absolute;
+      inset: -14px;
+      border-radius: 32px;
+      background: radial-gradient(circle at 50% 50%, rgba(139, 92, 246, 0.28), transparent 72%);
+      z-index: -1;
+    }
+
+    .hero-emblem-svg {
+      width: 48px;
+      height: 48px;
+      overflow: visible;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-size: 98px;
+      font-weight: 700;
+      letter-spacing: -0.042em;
+      line-height: 0.96;
+      background: linear-gradient(180deg, #ffffff 0%, #f1f2f7 58%, #cfc8ea 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .hero-desc {
+      margin: 24px 0 0;
+      max-width: 492px;
+      font-size: 22px;
+      font-weight: 400;
+      line-height: 1.5;
+      letter-spacing: -0.012em;
+      color: #a9adbf;
+    }
+
+    .hero-caption {
+      margin-top: 38px;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 32px;
+      padding: 0 14px;
+      border-radius: var(--radius-pill);
+      background: rgba(19, 20, 28, 0.72);
+      border: 1px solid rgba(167, 139, 250, 0.24);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      font-size: 13.5px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: #c9cde0;
+    }
+
+    .hero-caption-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--violet-300);
+      box-shadow: 0 0 10px var(--violet-500), 0 0 3px #ffffff;
+    }
+
+    /* ================= RIGHT SHOWCASE: REAL NOX WINDOW ================= */
+    .window-col {
+      position: relative;
+      width: 424px;
+      height: 689px;
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+    }
+
+    .window-backglow {
+      position: absolute;
+      width: 460px;
+      height: 460px;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      border-radius: 50%;
+      background: radial-gradient(
+        circle at 50% 50%,
+        rgba(139, 92, 246, 0.24) 0%,
+        rgba(109, 40, 217, 0.09) 46%,
+        transparent 72%
+      );
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .nox-window-frame {
+      position: relative;
+      z-index: 2;
+      width: 404px;
+      height: 656px;
+      border-radius: 14px;
+      transform: scale(1.05);
+      transform-origin: center center;
+      box-shadow:
+        0 2px 6px rgba(0, 0, 0, 0.45),
+        0 26px 68px rgba(0, 0, 0, 0.72),
+        0 0 0 1px rgba(255, 255, 255, 0.06),
+        0 0 70px rgba(139, 92, 246, 0.14);
+    }
+
+    /* ================= EXACT NOX APP UI STYLES (ui/styles.css) ================= */
+    .stage {
+      position: relative;
+      width: 404px;
+      height: 656px;
+      border-radius: 14px;
+      overflow: hidden;
+      font-size: 13.5px;
+      line-height: 1.45;
+      color: var(--text-primary);
+      background-color: var(--bg-window);
+    }
+
+    .window {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      background:
+        radial-gradient(120% 60% at 50% 0%, rgba(167, 139, 250, 0.065), transparent 56%),
+        linear-gradient(180deg, var(--bg-window-top) 0%, var(--bg-window) 28%, #111218 100%);
+      border: 1px solid var(--border-strong);
+      box-shadow: inset 0 1px 0 var(--border-rim);
+      overflow: hidden;
+    }
+
+    .stage[data-state="active"] .window {
+      border-color: rgba(167, 139, 250, 0.28);
+      box-shadow: inset 0 1px 0 rgba(221, 214, 254, 0.22);
+    }
+
+    /* Custom Windows Titlebar */
+    .titlebar {
+      height: 44px;
+      flex: 0 0 44px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px 0 15px;
+      border-bottom: 1px solid var(--border-hairline);
+      background: rgba(255, 255, 255, 0.015);
+      position: relative;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1 1 auto;
+      height: 100%;
+    }
+
+    .brand-mark {
+      width: 20px;
+      height: 20px;
+      display: grid;
+      place-items: center;
+      color: var(--violet-300);
+      flex: 0 0 auto;
+    }
+
+    .brand-mark svg {
+      width: 20px;
+      height: 20px;
+      display: block;
+    }
+
+    .brand-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+    }
+
+    .version-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 20px;
+      padding: 0 8px;
+      border-radius: var(--radius-pill);
+      border: 1px solid rgba(167, 139, 250, 0.26);
+      background: rgba(139, 92, 246, 0.11);
+      color: var(--violet-300);
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: 0 0 auto;
+    }
+
+    .win-btn {
+      width: 32px;
+      height: 28px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      color: var(--text-secondary);
+    }
+
+    .win-btn svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    /* Main Workspace Viewport */
+    .workspace {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .view {
+      position: absolute;
+      inset: 0;
+      padding: 14px 18px 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .home-view {
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 12px;
+      padding-bottom: 12px;
+    }
+
+    .hero-zone {
+      position: relative;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 256px;
+      padding: 4px 0 2px;
+    }
+
+    .nox-orb-wrap {
+      position: relative;
+      width: 214px;
+      height: 214px;
+      display: grid;
+      place-items: center;
+    }
+
+    .orb-corona {
+      position: absolute;
+      inset: -16px;
+      border-radius: 50%;
+      pointer-events: none;
+      background: radial-gradient(
+        circle at 50% 50%,
+        rgba(139, 92, 246, 0.42) 0%,
+        rgba(139, 92, 246, 0.16) 40%,
+        rgba(91, 33, 182, 0.04) 64%,
+        transparent 74%
+      );
+      opacity: 0.94;
+      transform: scale(1.05);
+    }
+
+    .orb-dial-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+    }
+
+    .dial-ticks {
+      stroke: rgba(196, 181, 253, 0.28);
+    }
+
+    .dial-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.06);
+      stroke-width: 1.5;
+    }
+
+    .dial-arc {
+      fill: none;
+      stroke: url(#violetArcGrad);
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-dasharray: 565.48;
+      stroke-dashoffset: 0;
+      opacity: 1;
+    }
+
+    .dial-orbit-group {
+      opacity: 0.92;
+    }
+
+    .nox-switch {
+      position: relative;
+      width: 146px;
+      height: 146px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(110% 100% at 50% 18%, #36285f 0%, #1d1831 54%, #12101d 100%);
+      border: 1px solid rgba(196, 181, 253, 0.52);
+      box-shadow:
+        inset 0 1.5px 2px rgba(237, 233, 254, 0.35),
+        inset 0 -10px 24px rgba(76, 29, 149, 0.55),
+        0 14px 38px rgba(0, 0, 0, 0.65),
+        0 0 36px rgba(139, 92, 246, 0.42),
+        0 0 0 7px rgba(20, 17, 33, 0.92),
+        0 0 0 8px rgba(167, 139, 250, 0.25);
+    }
+
+    .nox-switch::before {
+      content: "";
+      position: absolute;
+      inset: 8px;
+      border-radius: 50%;
+      opacity: 1;
+      border: 1px solid rgba(196, 181, 253, 0.26);
+      background: radial-gradient(circle at 50% 38%, rgba(167, 139, 250, 0.32), rgba(20, 16, 36, 0.84) 70%);
+    }
+
+    .emblem-svg {
+      position: relative;
+      z-index: 2;
+      width: 82px;
+      height: 82px;
+      overflow: visible;
+    }
+
+    .emblem-halo {
+      fill: url(#emblemGlow);
+      opacity: 1;
+    }
+
+    .emblem-ring {
+      fill: none;
+      stroke: rgba(221, 214, 254, 0.42);
+      stroke-width: 1.2;
+      stroke-dasharray: 4 4;
+    }
+
+    .emblem-crescent {
+      fill: #f5f3ff;
+      filter: drop-shadow(0 0 10px rgba(196, 181, 253, 0.85));
+    }
+
+    .emblem-beam {
+      stroke: #ddd6fe;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      opacity: 1;
+      filter: drop-shadow(0 0 6px rgba(167, 139, 250, 0.95));
+    }
+
+    .emblem-spark {
+      fill: var(--violet-300);
+      opacity: 1;
+    }
+
+    /* Status Readout */
+    .status-readout {
+      margin-top: 12px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+    }
+
+    .status-title {
+      font-size: 16.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-led {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--violet-300);
+      box-shadow: 0 0 12px var(--violet-500), 0 0 4px #ffffff;
+    }
+
+    .status-meta {
+      font-size: 12.2px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      min-height: 18px;
+      max-width: 340px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-metrics {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      padding: 4px 12px;
+      border-radius: var(--radius-pill);
+      background: rgba(139, 92, 246, 0.08);
+      border: 1px solid rgba(167, 139, 250, 0.22);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      opacity: 1;
+    }
+
+    .metric-val {
+      color: var(--text-primary);
+      font-weight: 500;
+    }
+
+    /* Controls Stack */
+    .controls-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .strategy-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      text-align: left;
+    }
+
+    .strategy-left {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .icon-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      flex: 0 0 34px;
+      display: grid;
+      place-items: center;
+      background: rgba(139, 92, 246, 0.12);
+      border: 1px solid rgba(167, 139, 250, 0.2);
+      color: var(--violet-300);
+    }
+
+    .icon-badge svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    .strategy-text {
+      min-width: 0;
+    }
+
+    .strategy-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-bottom: 1px;
+    }
+
+    .strategy-value {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .strategy-sub {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .strategy-chevron {
+      width: 16px;
+      height: 16px;
+      color: var(--text-muted);
+      flex: 0 0 auto;
+    }
+
+    /* Quick Toggles Row */
+    .quick-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+    }
+
+    .quick-tile {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      text-align: left;
+    }
+
+    .quick-tile-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+    }
+
+    .quick-tile-icon {
+      color: var(--text-secondary);
+      width: 16px;
+      height: 16px;
+    }
+
+    .quick-tile-title {
+      font-size: 12.8px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .quick-tile-desc {
+      font-size: 11.2px;
+      color: var(--text-muted);
+      margin-top: 1px;
+    }
+
+    .switch-track {
+      position: relative;
+      width: 34px;
+      height: 19px;
+      border-radius: var(--radius-pill);
+      background: #2b2e3d;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      flex: 0 0 34px;
+    }
+
+    .switch-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #c7cad9;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+    }
+
+    /* Bottom Navigation */
+    .bottom-nav {
+      flex: 0 0 auto;
+      padding: 8px 14px 10px;
+      border-top: 1px solid var(--border-hairline);
+      background: rgba(14, 15, 21, 0.92);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 20;
+    }
+
+    .nav-bar {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 4px;
+      border-radius: 13px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .nav-indicator {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 4px;
+      width: calc((100% - 16px) / 3);
+      border-radius: 9px;
+      background: linear-gradient(180deg, rgba(139, 92, 246, 0.22) 0%, rgba(139, 92, 246, 0.11) 100%);
+      border: 1px solid rgba(167, 139, 250, 0.28);
+      pointer-events: none;
+    }
+
+    .nav-btn {
+      position: relative;
+      z-index: 2;
+      height: 36px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-size: 12.4px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .nav-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    .nav-btn.is-active {
+      color: var(--violet-200);
+    }
+
+    .window-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 3px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .engine-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .engine-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--signal-ok);
+      box-shadow: 0 0 7px rgba(52, 211, 153, 0.7);
+    }
+  </style>
+</head>
+<body>
+  <div class="cover">
+    <!-- Violet Light-Line Background Graphics -->
+    <svg class="bg-artwork" viewBox="0 0 1440 800" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="ribbonMain" x1="0%" y1="90%" x2="100%" y2="10%">
+          <stop offset="0%" stop-color="#6d28d9" stop-opacity="0"/>
+          <stop offset="18%" stop-color="#8b5cf6" stop-opacity="0.28"/>
+          <stop offset="52%" stop-color="#c4b5fd" stop-opacity="0.72"/>
+          <stop offset="78%" stop-color="#a78bfa" stop-opacity="0.48"/>
+          <stop offset="100%" stop-color="#6d28d9" stop-opacity="0"/>
+        </linearGradient>
+
+        <linearGradient id="ribbonSoft" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#5b21b6" stop-opacity="0"/>
+          <stop offset="25%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+          <stop offset="60%" stop-color="#a78bfa" stop-opacity="0.42"/>
+          <stop offset="86%" stop-color="#7c3aed" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#5b21b6" stop-opacity="0"/>
+        </linearGradient>
+
+        <linearGradient id="ribbonFine" x1="5%" y1="85%" x2="95%" y2="15%">
+          <stop offset="0%" stop-color="#a78bfa" stop-opacity="0"/>
+          <stop offset="30%" stop-color="#a78bfa" stop-opacity="0.16"/>
+          <stop offset="65%" stop-color="#ddd6fe" stop-opacity="0.34"/>
+          <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+        </linearGradient>
+
+        <linearGradient id="upperArc" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0"/>
+          <stop offset="32%" stop-color="#a78bfa" stop-opacity="0.3"/>
+          <stop offset="68%" stop-color="#c4b5fd" stop-opacity="0.2"/>
+          <stop offset="100%" stop-color="#6d28d9" stop-opacity="0"/>
+        </linearGradient>
+
+        <linearGradient id="orbRingFade" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ddd6fe" stop-opacity="0.26"/>
+          <stop offset="45%" stop-color="#a78bfa" stop-opacity="0.12"/>
+          <stop offset="100%" stop-color="#6d28d9" stop-opacity="0.02"/>
+        </linearGradient>
+
+        <filter id="lightGlow" x="-15%" y="-15%" width="130%" height="130%">
+          <feGaussianBlur stdDeviation="5.5" result="blur"/>
+          <feMerge>
+            <feMergeNode in="blur"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+      </defs>
+
+      <!-- Large concentric architectural arcs anchored to the right-hand Nox orb -->
+      <circle cx="1104" cy="230" r="286" stroke="url(#orbRingFade)" stroke-width="1" opacity="0.72"/>
+      <circle cx="1104" cy="230" r="414" stroke="url(#orbRingFade)" stroke-width="0.85" stroke-dasharray="3 9" opacity="0.55"/>
+      <circle cx="1104" cy="230" r="560" stroke="url(#orbRingFade)" stroke-width="0.75" opacity="0.36"/>
+
+      <!-- Upper-left delicate counter-sweep lines -->
+      <path d="M -80 148 C 210 38, 495 54, 792 178 C 1020 274, 1230 226, 1510 88" stroke="url(#upperArc)" stroke-width="1.05"/>
+      <path d="M -70 184 C 230 78, 515 92, 810 212 C 1034 304, 1244 252, 1518 118" stroke="url(#upperArc)" stroke-width="0.75" opacity="0.65"/>
+      <path d="M -60 222 C 252 120, 535 130, 826 248 C 1048 336, 1256 280, 1524 150" stroke="url(#upperArc)" stroke-width="0.6" opacity="0.42"/>
+
+      <!-- Luminous primary sweeping violet filament bundle (lower-left to upper-right) -->
+      <g filter="url(#lightGlow)" opacity="0.72">
+        <path d="M -90 742 C 228 696, 486 584, 738 408 C 934 270, 1148 164, 1520 142" stroke="url(#ribbonMain)" stroke-width="1.65"/>
+        <path d="M -70 788 C 266 728, 534 612, 782 444 C 986 306, 1192 214, 1530 198" stroke="url(#ribbonSoft)" stroke-width="1.15" opacity="0.8"/>
+      </g>
+
+      <!-- Crisp parallel hairline harmonics -->
+      <path d="M -100 688 C 204 654, 456 544, 704 374 C 902 238, 1122 122, 1514 96" stroke="url(#ribbonFine)" stroke-width="0.85" opacity="0.65"/>
+      <path d="M -95 716 C 216 676, 470 564, 720 390 C 918 254, 1134 142, 1518 118" stroke="url(#ribbonMain)" stroke-width="1.05" opacity="0.82"/>
+      <path d="M -90 742 C 228 696, 486 584, 738 408 C 934 270, 1148 164, 1520 142" stroke="url(#ribbonMain)" stroke-width="1.2"/>
+      <path d="M -80 766 C 246 712, 510 598, 760 426 C 960 288, 1170 188, 1526 170" stroke="url(#ribbonSoft)" stroke-width="0.95" opacity="0.82"/>
+      <path d="M -70 788 C 266 728, 534 612, 782 444 C 986 306, 1192 214, 1530 198" stroke="url(#ribbonFine)" stroke-width="0.8" opacity="0.68"/>
+      <path d="M -40 818 C 296 752, 566 636, 814 472 C 1020 336, 1224 252, 1536 244" stroke="url(#ribbonFine)" stroke-width="0.7" opacity="0.52"/>
+      <path d="M 10 842 C 334 776, 606 664, 854 506 C 1062 374, 1264 300, 1542 296" stroke="url(#ribbonFine)" stroke-width="0.65" opacity="0.38"/>
+
+      <!-- Subtle lower-right framing filament -->
+      <path d="M 520 826 C 786 742, 1022 652, 1280 622 C 1368 612, 1438 618, 1510 634" stroke="url(#upperArc)" stroke-width="0.85" opacity="0.55"/>
+      <path d="M 588 838 C 842 762, 1066 680, 1316 654 C 1396 646, 1456 654, 1516 668" stroke="url(#upperArc)" stroke-width="0.65" opacity="0.35"/>
+
+      <!-- Minimal luminous nodes along key intersections -->
+      <circle cx="722" cy="400" r="2.2" fill="#e9d5ff" opacity="0.78"/>
+      <circle cx="722" cy="400" r="7.5" fill="#8b5cf6" opacity="0.18"/>
+      <circle cx="805" cy="184" r="1.6" fill="#ddd6fe" opacity="0.62"/>
+      <circle cx="805" cy="184" r="5.5" fill="#8b5cf6" opacity="0.14"/>
+    </svg>
+
+    <!-- Foreground Composition -->
+    <div class="cover-layout">
+      <!-- Left: Signature Brand Mark, Title, Short Russian Description, Caption -->
+      <section class="brand-col" aria-label="Nox">
+        <div class="hero-emblem-card" aria-hidden="true">
+          <svg class="hero-emblem-svg" viewBox="0 0 82 82" fill="none">
+            <circle cx="41" cy="41" r="30" stroke="rgba(221,214,254,0.28)" stroke-width="1.2" stroke-dasharray="3.5 4"/>
+            <path
+              d="M46.6 24.4a16.8 16.8 0 1 0 10.6 25.1 13.4 13.4 0 0 1-17.2-17.4 13.2 13.2 0 0 1 6.6-7.7Z"
+              fill="#f5f3ff"
+              transform="rotate(-8 41 41)"
+            />
+            <path
+              d="M49.5 29.8 50.8 33.4 54.4 34.7 50.8 36 49.5 39.6 48.2 36 44.6 34.7 48.2 33.4Z"
+              fill="#c4b5fd"
+            />
+          </svg>
+        </div>
+
+        <h1 class="hero-title">Nox</h1>
+
+        <p class="hero-desc">
+          Локальный Windows-клиент для winws2 (zapret2) с автоподбором стратегий и работой в трее.
+        </p>
+
+        <div class="hero-caption">
+          <span class="hero-caption-dot" aria-hidden="true"></span>
+          <span>Windows x64 · 0.2.0</span>
+        </div>
+      </section>
+
+      <!-- Right: Pixel-Accurate Main Nox Window (from ui/index.html & ui/styles.css) -->
+      <section class="window-col" aria-label="Главное окно приложения Nox">
+        <div class="window-backglow" aria-hidden="true"></div>
+
+        <div class="nox-window-frame">
+          <div class="stage" data-state="active">
+            <main class="window" aria-label="Окно приложения Nox">
+              <!-- Custom Windows Titlebar -->
+              <header class="titlebar">
+                <div class="brand">
+                  <span class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <path d="M16.8 15.6A6.8 6.8 0 0 1 8.4 7.2a6.9 6.9 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                      <path d="M15.5 5.5v4.2M13.4 7.6h4.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                    </svg>
+                  </span>
+                  <span class="brand-name">Nox</span>
+                  <span class="version-pill">v0.2.0</span>
+                </div>
+
+                <div class="window-controls" aria-hidden="true">
+                  <span class="win-btn">
+                    <svg viewBox="0 0 16 16" fill="none">
+                      <path d="M8 3.2v6.6m0 0-2.6-2.5M8 9.8l2.6-2.5M3.5 12.4h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </span>
+                  <span class="win-btn">
+                    <svg viewBox="0 0 16 16" fill="none">
+                      <path d="M3.5 8.5h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                    </svg>
+                  </span>
+                  <span class="win-btn close">
+                    <svg viewBox="0 0 16 16" fill="none">
+                      <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                    </svg>
+                  </span>
+                </div>
+              </header>
+
+              <!-- Workspace: Home View -->
+              <div class="workspace">
+                <section class="view home-view">
+                  <div class="hero-zone">
+                    <div class="nox-orb-wrap">
+                      <div class="orb-corona" aria-hidden="true"></div>
+
+                      <svg class="orb-dial-svg" viewBox="0 0 214 214" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="violetArcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#e9d5ff"/>
+                            <stop offset="48%" stop-color="#a78bfa"/>
+                            <stop offset="100%" stop-color="#6d28d9"/>
+                          </linearGradient>
+                          <radialGradient id="orbitDotGlow" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="#f5f3ff"/>
+                            <stop offset="55%" stop-color="#a78bfa"/>
+                            <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+                          </radialGradient>
+                        </defs>
+
+                        <!-- 60 static dial ticks matching buildDialTicks() in ui/app.js -->
+                        <g class="dial-ticks" stroke-linecap="round">
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(6 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(12 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(18 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(24 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(30 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(36 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(42 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(48 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(54 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(60 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(66 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(72 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(78 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(84 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(90 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(96 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(102 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(108 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(114 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(120 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(126 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(132 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(138 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(144 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(150 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(156 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(162 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(168 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(174 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(180 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(186 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(192 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(198 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(204 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(210 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(216 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(222 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(228 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(234 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(240 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(246 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(252 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(258 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(264 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(270 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(276 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(282 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(288 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(294 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(300 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(306 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(312 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(318 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(324 107 107)"/>
+                          <line x1="107" y1="10" x2="107" y2="3.5" stroke-width="1.35" opacity="0.9" transform="rotate(330 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(336 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(342 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(348 107 107)"/>
+                          <line x1="107" y1="8" x2="107" y2="3.5" stroke-width="0.9" transform="rotate(354 107 107)"/>
+                        </g>
+
+                        <circle class="dial-track" cx="107" cy="107" r="90"></circle>
+                        <circle class="dial-arc" cx="107" cy="107" r="90" transform="rotate(-90 107 107)"></circle>
+
+                        <g class="dial-orbit-group" transform="rotate(24 107 107)">
+                          <circle cx="107" cy="17" r="4.2" fill="url(#orbitDotGlow)"></circle>
+                          <circle cx="107" cy="17" r="1.7" fill="#f5f3ff"></circle>
+                          <path d="M 183 62 A 88 88 0 0 1 193 90" fill="none" stroke="rgba(196,181,253,0.45)" stroke-width="1.2" stroke-linecap="round"/>
+                          <path d="M 31 152 A 88 88 0 0 1 21 124" fill="none" stroke="rgba(167,139,250,0.32)" stroke-width="1.2" stroke-linecap="round"/>
+                        </g>
+                      </svg>
+
+                      <div class="nox-switch" role="img" aria-label="Кольцо запуска Nox">
+                        <svg class="emblem-svg" viewBox="0 0 82 82" aria-hidden="true">
+                          <defs>
+                            <radialGradient id="emblemGlow" cx="50%" cy="48%" r="50%">
+                              <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.45"/>
+                              <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.16"/>
+                              <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+                            </radialGradient>
+                          </defs>
+
+                          <circle class="emblem-halo" cx="41" cy="41" r="36"></circle>
+                          <circle class="emblem-ring" cx="41" cy="41" r="29"></circle>
+                          <line class="emblem-beam" x1="41" y1="15" x2="41" y2="26"></line>
+                          <line class="emblem-beam" x1="41" y1="56" x2="41" y2="67"></line>
+                          <path
+                            class="emblem-crescent"
+                            d="M46.6 24.4a16.8 16.8 0 1 0 10.6 25.1 13.4 13.4 0 0 1-17.2-17.4 13.2 13.2 0 0 1 6.6-7.7Z"
+                            transform="translate(41 41) rotate(-8) scale(1.04) translate(-41 -41)"
+                          ></path>
+                          <path
+                            class="emblem-spark"
+                            d="M49.5 29.8 50.8 33.4 54.4 34.7 50.8 36 49.5 39.6 48.2 36 44.6 34.7 48.2 33.4Z"
+                          ></path>
+                        </svg>
+                      </div>
+                    </div>
+
+                    <div class="status-readout">
+                      <div class="status-title">
+                        <span class="status-led" aria-hidden="true"></span>
+                        <span>Обход активен</span>
+                      </div>
+                      <div class="status-meta">ALT · TCP 80,443 + QUIC</div>
+                      <div class="status-metrics">
+                        <span>Сессия <strong class="metric-val">00:00:00</strong></span>
+                        <span>Процесс <strong class="metric-val">активен</strong></span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Primary Controls -->
+                  <div class="controls-stack">
+                    <div class="strategy-trigger">
+                      <div class="strategy-left">
+                        <span class="icon-badge" aria-hidden="true">
+                          <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M4 7h9m4 0h3M13 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4 17h3m4 0h9M7 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4 12h12m4 0h0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                          </svg>
+                        </span>
+                        <div class="strategy-text">
+                          <div class="strategy-label">Стратегия zapret2</div>
+                          <div class="strategy-value">ALT</div>
+                          <div class="strategy-sub">preset2_example · fake + multidisorder + QUIC</div>
+                        </div>
+                      </div>
+                      <svg class="strategy-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M6 3.8 10.2 8 6 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </div>
+
+                    <div class="quick-grid">
+                      <div class="quick-tile">
+                        <div class="quick-tile-top">
+                          <svg class="quick-tile-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                            <path d="M10 3.2v4.6m3.9-2.2a6.4 6.4 0 1 1-7.8 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                          </svg>
+                          <span class="switch-track"><span class="switch-thumb"></span></span>
+                        </div>
+                        <div>
+                          <div class="quick-tile-title">Автозагрузка</div>
+                          <div class="quick-tile-desc">Отключена</div>
+                        </div>
+                      </div>
+
+                      <div class="quick-tile">
+                        <div class="quick-tile-top">
+                          <svg class="quick-tile-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                            <path d="M5.2 13.8 3.6 15.4a1.6 1.6 0 0 1-2.6-1.4l.7-4.7A3.8 3.8 0 0 1 5.4 6h9.2a3.8 3.8 0 0 1 3.7 3.3l.7 4.7a1.6 1.6 0 0 1-2.6 1.4l-1.6-1.6a2.2 2.2 0 0 0-1.6-.6H6.8a2.2 2.2 0 0 0-1.6.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+                            <path d="M6.8 9.6v2.2M5.7 10.7h2.2M13.2 9.9h.01M14.7 11.1h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                          </svg>
+                          <span class="switch-track"><span class="switch-thumb"></span></span>
+                        </div>
+                        <div>
+                          <div class="quick-tile-title">UDP-фильтр</div>
+                          <div class="quick-tile-desc">Discord / STUN / WG</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              <!-- Bottom Navigation & Engine Status -->
+              <footer class="bottom-nav">
+                <nav class="nav-bar" aria-label="Разделы приложения">
+                  <div class="nav-indicator" aria-hidden="true"></div>
+                  <div class="nav-btn is-active">
+                    <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <circle cx="9" cy="9" r="6.3" stroke="currentColor" stroke-width="1.45"/>
+                      <path d="M9 5.3v3.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+                    </svg>
+                    <span>Главная</span>
+                  </div>
+                  <div class="nav-btn">
+                    <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <path d="M3.5 5.6h7m3.2 0h.8M10.5 5.6a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 0 0-3.2 0ZM3.5 12.4h1.2m3.2 0h6.6M4.7 12.4a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 0 0-3.2 0Z" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+                    </svg>
+                    <span>Настройки</span>
+                  </div>
+                  <div class="nav-btn">
+                    <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                      <path d="M4.2 5.2h9.6M4.2 9h7.2M4.2 12.8h5.2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+                    </svg>
+                    <span>Журнал</span>
+                  </div>
+                </nav>
+
+                <div class="window-statusbar">
+                  <span class="engine-chip">
+                    <span class="engine-dot" aria-hidden="true"></span>
+                    <span>winws2 · активен</span>
+                  </span>
+                  <span>zapret2 · bol-van</span>
+                </div>
+              </footer>
+            </main>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

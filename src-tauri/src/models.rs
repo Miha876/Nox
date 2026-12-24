@@ -104,6 +104,7 @@ pub struct Settings {
     pub start_minimized: bool,
     pub game_filter: bool,
     pub use_youtube_hostlist: bool,
+    pub onboarding_completed_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -116,6 +117,7 @@ impl Default for Settings {
             start_minimized: false,
             game_filter: false,
             use_youtube_hostlist: true,
+            onboarding_completed_version: None,
         }
     }
 }
@@ -152,6 +154,114 @@ pub struct IntegrityReport {
     pub errors: Vec<String>,
 }
 
+/// Категория проверяемой цели для автоподбора стратегий ALT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetGroup {
+    Discord,
+    Youtube,
+    Google,
+    Cloudflare,
+    Dns,
+}
+
+/// Тип проверки цели (HTTPS с проверкой TLS + ICMP ping, либо только ICMP ping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    HttpsAndPing,
+    PingOnly,
+}
+
+/// Результат проверки одной фиксированной цели.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetCheckResult {
+    pub key: String,
+    pub label: String,
+    pub group: TargetGroup,
+    pub kind: TargetKind,
+    pub url: Option<String>,
+    pub host: String,
+    pub http_ok: Option<bool>,
+    pub http_status: Option<u16>,
+    pub http_ms: Option<u32>,
+    pub http_error: Option<String>,
+    pub ping_ok: bool,
+    pub ping_ms: Option<u32>,
+    pub ping_error: Option<String>,
+}
+
+/// Сводный и детальный результат проверки одной стратегии ALT.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrategyTestResult {
+    pub strategy_id: StrategyId,
+    pub strategy_name: String,
+    pub strategy_tag: String,
+    pub engine_started: bool,
+    pub engine_error: Option<String>,
+    pub discord_ok: u8,
+    pub discord_total: u8,
+    pub youtube_ok: u8,
+    pub youtube_total: u8,
+    pub other_http_ok: u8,
+    pub other_http_total: u8,
+    pub http_ok_total: u8,
+    pub http_total: u8,
+    pub ping_ok_total: u8,
+    pub ping_total: u8,
+    pub dns_ping_ok: u8,
+    pub dns_ping_total: u8,
+    pub avg_priority_http_ms: Option<u32>,
+    pub avg_http_ms: Option<u32>,
+    pub avg_ping_ms: Option<u32>,
+    pub targets: Vec<TargetCheckResult>,
+}
+
+/// Живой прогресс последовательного тестирования всех 6 ALT-стратегий.
+#[derive(Clone, Debug, Serialize)]
+pub struct BenchmarkProgress {
+    pub running: bool,
+    pub strategy_index: usize,
+    pub strategy_total: usize,
+    pub current_strategy_id: StrategyId,
+    pub current_strategy_name: String,
+    pub phase: String,
+    pub target_completed: usize,
+    pub target_total: usize,
+    pub overall_percent: u8,
+    pub completed_results: Vec<StrategyTestResult>,
+}
+
+/// Итоговый отчёт тестирования стратегий ALT.
+#[derive(Clone, Debug, Serialize)]
+pub struct BenchmarkReport {
+    pub finished_at_ms: u64,
+    pub duration_ms: u64,
+    pub cancelled: bool,
+    pub error: Option<String>,
+    pub winner_id: Option<StrategyId>,
+    pub winner_name: Option<String>,
+    pub applied: bool,
+    pub restored_previous: bool,
+    pub previous_strategy_id: StrategyId,
+    pub previous_was_active: bool,
+    pub total_targets_per_strategy: usize,
+    pub https_targets_per_strategy: usize,
+    pub ping_targets_per_strategy: usize,
+    pub results: Vec<StrategyTestResult>,
+}
+
+/// Информация о доступном более новом стабильном релизе Nox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub tag_name: String,
+    pub release_name: Option<String>,
+    pub published_at: Option<String>,
+    pub release_url: String,
+}
+
 /// Полный снимок состояния приложения для синхронизации UI.
 #[derive(Clone, Debug, Serialize)]
 pub struct StateSnapshot {
@@ -168,4 +278,7 @@ pub struct StateSnapshot {
     pub engine_dir: String,
     pub app_version: String,
     pub bundle_commit: String,
+    pub benchmark_running: bool,
+    pub should_run_first_launch_flow: bool,
+    pub has_benchmark_report: bool,
 }

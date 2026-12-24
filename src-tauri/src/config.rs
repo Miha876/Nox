@@ -101,12 +101,44 @@ mod tests {
             start_minimized: true,
             game_filter: true,
             use_youtube_hostlist: false,
+            onboarding_completed_version: Some("0.2.0".to_string()),
         };
 
         save_settings_to(&path, &cfg).expect("save");
         let (loaded, warn) = load_settings_from(&path);
         assert!(warn.is_none());
         assert_eq!(loaded, cfg);
+
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn loads_v010_settings_without_onboarding_field() {
+        let path = temp_settings_file("compat_v010");
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        fs::write(
+            &path,
+            r#"{
+                "strategy_id": "alt3",
+                "driver_mode": "balanced",
+                "auto_connect": true,
+                "minimize_to_tray": true,
+                "start_minimized": false,
+                "game_filter": true,
+                "use_youtube_hostlist": true
+            }"#,
+        )
+        .expect("write");
+
+        let (loaded, warn) = load_settings_from(&path);
+        assert!(warn.is_none(), "unexpected warning: {warn:?}");
+        assert_eq!(loaded.strategy_id, StrategyId::Alt3);
+        assert!(loaded.auto_connect);
+        assert_eq!(loaded.onboarding_completed_version, None);
 
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir_all(dir);

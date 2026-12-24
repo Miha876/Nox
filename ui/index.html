@@ -20,7 +20,7 @@
           </span>
           <span class="brand-name" data-tauri-drag-region>Nox</span>
           <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
-            v0.1.0
+            v0.2.0
           </button>
         </div>
 
@@ -283,6 +283,14 @@
                 </div>
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </button>
+
+              <button type="button" class="setting-row" id="btnSettingsBenchmark">
+                <div class="setting-copy">
+                  <div class="setting-name">Автоподбор стратегии ALT</div>
+                  <div class="setting-hint">Тест всех 6 профилей по 16 целям (HTTPS + ping)</div>
+                </div>
+                <span class="setting-action-pill">Запустить</span>
+              </button>
             </div>
           </div>
 
@@ -391,8 +399,142 @@
             </button>
           </div>
         </div>
+        <div class="drawer-autotest-bar">
+          <button type="button" class="drawer-auto-btn" id="btnDrawerRunBenchmark">
+            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M9 2.8v2.1M9 13.1v2.1M2.8 9h2.1M13.1 9h2.1M4.6 4.6l1.5 1.5M11.9 11.9l1.5 1.5M13.4 4.6l-1.5 1.5M6.1 11.9l-1.5 1.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              <circle cx="9" cy="9" r="2.2" stroke="currentColor" stroke-width="1.45"/>
+            </svg>
+            <span>Тест всех 6 ALT</span>
+          </button>
+          <button type="button" class="drawer-report-btn" id="btnDrawerShowReport" hidden>
+            Результаты
+          </button>
+        </div>
         <div class="drawer-list" id="strategyList"></div>
       </div>
+
+      <!-- First-Launch Intro Splash Overlay -->
+      <div class="intro-overlay" id="introOverlay" aria-hidden="true">
+        <div class="intro-ambient" aria-hidden="true"></div>
+        <div class="intro-center">
+          <div class="intro-emblem-wrap" aria-hidden="true">
+            <div class="intro-corona"></div>
+            <svg class="intro-emblem-svg" viewBox="0 0 104 104" fill="none">
+              <defs>
+                <radialGradient id="introGlowGrad" cx="50%" cy="48%" r="50%">
+                  <stop offset="0%" stop-color="#ddd6fe" stop-opacity="0.55"/>
+                  <stop offset="52%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+                  <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+                </radialGradient>
+                <linearGradient id="introRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#e9d5ff"/>
+                  <stop offset="55%" stop-color="#a78bfa"/>
+                  <stop offset="100%" stop-color="#6d28d9"/>
+                </linearGradient>
+              </defs>
+              <circle class="intro-halo" cx="52" cy="52" r="46" fill="url(#introGlowGrad)"></circle>
+              <circle class="intro-ring-outer" cx="52" cy="52" r="42" stroke="url(#introRingGrad)" stroke-width="1.5"></circle>
+              <circle class="intro-ring-dashed" cx="52" cy="52" r="34" stroke="rgba(221,214,254,0.34)" stroke-width="1.15" stroke-dasharray="4 5"></circle>
+              <path
+                class="intro-crescent"
+                d="M59.2 31.2a21.2 21.2 0 1 0 13.4 31.7 16.9 16.9 0 0 1-21.7-21.9 16.6 16.6 0 0 1 8.3-9.8Z"
+              ></path>
+              <path
+                class="intro-spark"
+                d="M63.1 38.2 64.7 42.6 69.1 44.2 64.7 45.8 63.1 50.2 61.5 45.8 57.1 44.2 61.5 42.6Z"
+              ></path>
+            </svg>
+          </div>
+          <div class="intro-wordmark">Nox</div>
+          <div class="intro-sub">v0.2.0 · графит и фиолетовый свет</div>
+        </div>
+        <button type="button" class="intro-skip-btn" id="btnSkipIntro">Пропустить подбор</button>
+      </div>
+
+      <!-- ALT Benchmark Progress & Results Overlay -->
+      <section class="benchmark-overlay" id="benchmarkOverlay" role="dialog" aria-modal="true" aria-labelledby="benchmarkTitle" aria-hidden="true">
+        <div class="bench-head">
+          <div class="bench-head-copy">
+            <div class="bench-title" id="benchmarkTitle">Подбор стратегии ALT</div>
+            <div class="bench-subtitle" id="benchmarkSubtitle">Последовательный тест 6 профилей · 16 целей</div>
+          </div>
+          <button type="button" class="win-btn" id="btnCloseBenchmark" aria-label="Закрыть результаты" hidden>
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="M4.2 4.2l7.6 7.6m0-7.6-7.6 7.6" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Running Pane -->
+        <div class="bench-body" id="benchmarkRunningPane">
+          <div class="bench-progress-card">
+            <div class="bench-progress-top">
+              <div class="bench-active-pill">
+                <span class="bench-spinner" aria-hidden="true"></span>
+                <span id="benchCurrentStrat">ALT</span>
+              </div>
+              <span class="bench-step-badge" id="benchStepBadge">1 / 6</span>
+            </div>
+
+            <div class="bench-phase-row">
+              <span id="benchPhaseText">Подготовка запуска winws2…</span>
+              <strong id="benchPercent">0%</strong>
+            </div>
+
+            <div class="bench-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="benchProgressBar">
+              <div class="bench-bar-fill" id="benchProgressFill"></div>
+            </div>
+
+            <div class="bench-scope-pills" aria-label="Проверяемые группы целей">
+              <span class="scope-pill is-priority">Discord · 4</span>
+              <span class="scope-pill is-priority">YouTube · 4</span>
+              <span class="scope-pill">Google · 2</span>
+              <span class="scope-pill">Cloudflare · 2</span>
+              <span class="scope-pill">DNS ping · 4</span>
+            </div>
+          </div>
+
+          <div class="bench-live-wrap">
+            <div class="bench-section-label">Проверено в текущей сессии</div>
+            <div class="bench-live-list" id="benchLiveList">
+              <div class="bench-live-empty">Выполняется проверка первого профиля…</div>
+            </div>
+          </div>
+
+          <div class="bench-footer">
+            <button type="button" class="btn-secondary" id="btnCancelBenchmark">Пропустить и отменить</button>
+          </div>
+        </div>
+
+        <!-- Results Pane -->
+        <div class="bench-body" id="benchmarkResultsPane" hidden>
+          <div class="bench-summary-banner" id="benchSummaryBanner">
+            <div class="bench-summary-title" id="benchSummaryTitle">Результаты готовы</div>
+            <div class="bench-summary-meta" id="benchSummaryMeta"></div>
+          </div>
+
+          <div class="bench-scope-note" id="benchScopeNote">
+            Проверено на каждом ALT: 12 HTTPS (с проверкой TLS) и 16 ping — Discord (4), YouTube (4), Google (2), Cloudflare (2), публичные DNS (4). Отсутствие ICMP не означает недоступность.
+          </div>
+
+          <div class="bench-table-head" aria-hidden="true">
+            <span>Профиль</span>
+            <span>DC</span>
+            <span>YT</span>
+            <span>Сайты</span>
+            <span>Время</span>
+            <span></span>
+          </div>
+
+          <div class="bench-results-list" id="benchResultsList"></div>
+
+          <div class="bench-footer bench-footer-dual">
+            <button type="button" class="btn-secondary" id="btnRetestBenchmark">Повторить тест</button>
+            <button type="button" class="btn-primary" id="btnDoneBenchmark">Готово</button>
+          </div>
+        </div>
+      </section>
 
       <!-- Explicit Autostart Consent Modal -->
       <div class="modal-backdrop" id="autostartModalBackdrop">
@@ -407,6 +549,29 @@
           <div class="modal-actions">
             <button type="button" class="btn-secondary" id="btnCancelAutostart">Отмена</button>
             <button type="button" class="btn-primary" id="btnConfirmAutostart">Подтвердить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Update Available Modal -->
+      <div class="modal-backdrop" id="updateModalBackdrop">
+        <div class="modal-card" id="updateModal" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
+          <div class="update-badge">Доступно обновление</div>
+          <div class="modal-title" id="updateModalTitle">Вышла новая версия Nox</div>
+          <div class="update-version-strip">
+            <span class="update-ver-pill" id="updateCurrentVer">v0.2.0</span>
+            <span class="update-arrow" aria-hidden="true">→</span>
+            <span class="update-ver-pill is-new" id="updateLatestVer">v0.3.0</span>
+          </div>
+          <p class="modal-text" id="updateReleaseMeta">
+            Опубликован новый стабильный релиз на GitHub.
+          </p>
+          <p class="modal-note">
+            Nox не скачивает и не устанавливает обновления автоматически. Нажмите «Открыть релиз», чтобы перейти на официальную страницу GitHub в браузере.
+          </p>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" id="btnUpdateLater">Позже</button>
+            <button type="button" class="btn-primary" id="btnUpdateOpen">Открыть релиз</button>
           </div>
         </div>
       </div>
