@@ -2,7 +2,7 @@
 ; Рекомендуется сохранять в UTF-8 с BOM при сборке на системах с не-кириллической кодовой страницей.
 
 #define MyAppName "Nox"
-#define MyAppVersion "0.2.2"
+#define MyAppVersion "0.2.3"
 #define MyAppPublisher "Miha876"
 #define MyAppURL "https://github.com/Miha876/Nox"
 #define MyAppExeName "Nox.exe"

@@ -158,10 +158,17 @@ fn is_retryable_busy(err: &io::Error) -> bool {
 
 fn is_allowed_settings_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    if lower == "settings.json" || lower == "settings.json.tmp" {
+    if lower == "settings.json"
+        || lower == "settings.json.tmp"
+        || lower == "ipset-exclude.txt"
+        || lower == "ipset-exclude.txt.tmp"
+    {
         return true;
     }
-    let rest = match lower.strip_prefix("settings.json.") {
+    let rest = match lower
+        .strip_prefix("settings.json.")
+        .or_else(|| lower.strip_prefix("ipset-exclude.txt."))
+    {
         Some(v) => v,
         None => return false,
     };
@@ -506,6 +513,9 @@ mod tests {
         assert!(is_allowed_settings_filename("settings.json.1234.567890.tmp"));
         assert!(is_allowed_settings_filename("settings.json.123.456.789.tmp"));
         assert!(is_allowed_settings_filename("settings.json.0.0.TMP"));
+        assert!(is_allowed_settings_filename("ipset-exclude.txt"));
+        assert!(is_allowed_settings_filename("ipset-exclude.txt.tmp"));
+        assert!(is_allowed_settings_filename("ipset-exclude.txt.123.456.789.tmp"));
 
         assert!(!is_allowed_settings_filename("settings.json.bak"));
         assert!(!is_allowed_settings_filename("settings.json.123.tmp"));

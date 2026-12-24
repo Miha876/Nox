@@ -6,7 +6,7 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
-  const DEFAULT_APP_VERSION = "0.2.2";
+  const DEFAULT_APP_VERSION = "0.2.3";
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
@@ -39,8 +39,7 @@
     introRunToken: 0,
     pendingNavigation: null,
     pendingUpdate: null,
-    updateDismissed: false,
-    lastVpnConflictSignature: ""
+    updateDismissed: false
   };
 
   let uptimeInterval = null;
@@ -51,6 +50,8 @@
 
   const els = {
     stage: document.getElementById("stage"),
+    noxWindow: document.getElementById("noxWindow"),
+    orbRipple: document.getElementById("orbRipple"),
     aboutBtn: document.getElementById("aboutBtn"),
     aboutPopover: document.getElementById("aboutPopover"),
     closeAboutPopover: document.getElementById("closeAboutPopover"),
@@ -68,8 +69,9 @@
     activeStrategyDesc: document.getElementById("activeStrategyDesc"),
     quickAutostart: document.getElementById("quickAutostart"),
     quickAutostartDesc: document.getElementById("quickAutostartDesc"),
-    quickAutoConnect: document.getElementById("quickAutoConnect"),
-    quickAutoConnectDesc: document.getElementById("quickAutoConnectDesc"),
+    quickAutoPauseVpn: document.getElementById("quickAutoPauseVpn"),
+    quickAutoPauseVpnDesc: document.getElementById("quickAutoPauseVpnDesc"),
+    driverSegmentThumb: document.getElementById("driverSegmentThumb"),
     navBar: document.getElementById("navBar"),
     navBtns: Array.from(document.querySelectorAll(".nav-btn")),
     views: {
@@ -260,8 +262,8 @@
 
     els.mainSwitch.disabled = engineLocked;
     els.openStrategyDrawer.disabled = engineLocked;
-    if (els.quickAutoConnect) {
-      els.quickAutoConnect.disabled = isBench;
+    if (els.quickAutoPauseVpn) {
+      els.quickAutoPauseVpn.disabled = isBench;
     }
     els.btnSettingsBenchmark.disabled = engineLocked;
     els.btnDrawerRunBenchmark.disabled = engineLocked;
@@ -349,7 +351,7 @@
     els.stage.dataset.state = isBench ? "connecting" : snap.status;
     els.mainSwitch.setAttribute(
       "aria-pressed",
-      String(!isBench && (snap.status === "active" || snap.status === "connecting"))
+      String(!isBench && (snap.status === "active" || snap.status === "connecting" || snap.status === "paused"))
     );
 
     if (isBench) {
@@ -364,6 +366,12 @@
       els.mainSwitch.setAttribute("aria-label", "Отменить подключение");
       els.statusHeadline.textContent = "Подключение…";
       els.statusMeta.textContent = strat.name;
+    } else if (snap.status === "paused") {
+      els.mainSwitch.setAttribute("aria-label", "Остановить обход");
+      els.statusHeadline.textContent = "Пауза · Активен VPN";
+      els.statusMeta.textContent = snap.active_vpn_name
+        ? `${snap.active_vpn_name} · включится сам`
+        : "Включится сам после отключения VPN";
     } else if (snap.status === "active") {
       els.mainSwitch.setAttribute("aria-label", "Остановить обход");
       els.statusHeadline.textContent = "Обход активен";
@@ -396,22 +404,16 @@
 
     const extendedMode = isExtendedDriverMode(snap.settings);
     const udpEffective = isUdpFilterEffective(snap.settings);
-    if (els.quickAutoConnect && els.quickAutoConnectDesc) {
-      const autoConnectOn = Boolean(snap.settings.auto_connect);
-      els.quickAutoConnect.setAttribute("aria-checked", String(autoConnectOn));
-      els.quickAutoConnectDesc.textContent = autoConnectOn ? "Включать сразу" : "Вручную";
+    if (els.quickAutoPauseVpn && els.quickAutoPauseVpnDesc) {
+      const autoPauseOn = snap.settings.auto_pause_on_vpn !== false;
+      els.quickAutoPauseVpn.setAttribute("aria-checked", String(autoPauseOn));
+      els.quickAutoPauseVpnDesc.textContent = autoPauseOn ? "Уступает VPN" : "Отключена";
     }
 
     if (els.settingGameFilterHint) {
       els.settingGameFilterHint.textContent = extendedMode
         ? "Всегда включён в режиме «Полный»"
         : "Для подключения к VPN на базе WireGuard";
-    }
-
-    if (snap.status !== "active") {
-      state.lastVpnConflictSignature = "";
-    } else if (Array.isArray(snap.conflicting_vpns) && snap.conflicting_vpns.length > 0) {
-      notifyVpnConflict(snap.conflicting_vpns);
     }
 
     els.settingRows.forEach((row) => {
@@ -423,11 +425,18 @@
         } else {
           row.removeAttribute("title");
         }
+      } else if (key === "auto_pause_on_vpn") {
+        row.setAttribute("aria-checked", String(snap.settings.auto_pause_on_vpn !== false));
       } else if (key in snap.settings) {
         row.setAttribute("aria-checked", String(Boolean(snap.settings[key])));
       }
     });
 
+    const driverOrder = ["balanced", "tcp", "extended"];
+    const driverIdx = Math.max(0, driverOrder.indexOf(snap.settings.driver_mode));
+    if (els.driverSegmentThumb) {
+      els.driverSegmentThumb.style.transform = `translateX(${driverIdx * 100}%)`;
+    }
     els.driverBtns.forEach((btn) => {
       const selected = btn.dataset.driver === snap.settings.driver_mode;
       btn.classList.toggle("is-selected", selected);
@@ -1434,12 +1443,23 @@
     return invoke(cmd, args);
   }
 
+  function fireOrbRipple() {
+    if (!els.orbRipple) return;
+    els.orbRipple.classList.remove("is-firing");
+    void els.orbRipple.offsetWidth;
+    els.orbRipple.classList.add("is-firing");
+  }
+
   async function handleTogglePower() {
     if (state.busy || state.benchmarkRunning || state.benchmarkStarting || !state.snapshot) return;
+    fireOrbRipple();
     state.busy = true;
     syncControlDisabledStates();
     try {
-      const isRunning = state.snapshot.status === "active" || state.snapshot.status === "connecting";
+      const isRunning =
+        state.snapshot.status === "active" ||
+        state.snapshot.status === "connecting" ||
+        state.snapshot.status === "paused";
       const snap = isRunning
         ? await callBackend("stop_engine")
         : await callBackend("start_engine");
@@ -1660,8 +1680,18 @@
     if (e.target === els.autostartModalBackdrop) closeAutostartModal();
   });
 
-  if (els.quickAutoConnect) {
-    els.quickAutoConnect.addEventListener("click", () => handleToggleSetting("auto_connect"));
+  if (els.quickAutoPauseVpn) {
+    els.quickAutoPauseVpn.addEventListener("click", () => handleToggleSetting("auto_pause_on_vpn"));
+  }
+  if (els.noxWindow) {
+    els.noxWindow.addEventListener("pointermove", (e) => {
+      const rect = els.noxWindow.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const x = ((e.clientX - rect.left) / rect.width) * 100;
+      const y = ((e.clientY - rect.top) / rect.height) * 100;
+      els.noxWindow.style.setProperty("--ptr-x", `${x}%`);
+      els.noxWindow.style.setProperty("--ptr-y", `${y}%`);
+    });
   }
   els.settingRows.forEach((row) => {
     row.addEventListener("click", () => handleToggleSetting(row.dataset.setting));
@@ -1788,18 +1818,6 @@
     }
   });
 
-  function notifyVpnConflict(names) {
-    if (!Array.isArray(names) || !names.length) return;
-    const sig = names.join(",");
-    if (state.lastVpnConflictSignature === sig) return;
-    state.lastVpnConflictSignature = sig;
-    showToast(
-      `Конфликт с VPN: ${names.join(", ")}`,
-      "Запущенный VPN может мешать работе Nox. Отключите его, если сайты или звонки не открываются.",
-      true
-    );
-  }
-
   /* Bootstrap */
   async function init() {
     buildDialTicks();
@@ -1807,9 +1825,6 @@
     if (listen) {
       await listen("nox://state", (event) => {
         renderSnapshot(event.payload);
-      });
-      await listen("nox://vpn-conflict", (event) => {
-        notifyVpnConflict(event.payload);
       });
       await listen("nox://log", (event) => {
         state.logs.push(event.payload);

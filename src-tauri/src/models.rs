@@ -90,7 +90,12 @@ pub enum EngineStatus {
     Idle,
     Connecting,
     Active,
+    Paused,
     Error,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Пользовательские настройки клиента.
@@ -105,6 +110,8 @@ pub struct Settings {
     pub start_minimized: bool,
     pub game_filter: bool,
     pub use_youtube_hostlist: bool,
+    #[serde(default = "default_true")]
+    pub auto_pause_on_vpn: bool,
     pub onboarding_completed_version: Option<String>,
     pub intro_shown_install_id: Option<String>,
     pub initial_benchmark_completed: bool,
@@ -122,6 +129,8 @@ struct SettingsWire {
     start_minimized: bool,
     game_filter: bool,
     use_youtube_hostlist: bool,
+    #[serde(default = "default_true")]
+    auto_pause_on_vpn: bool,
     #[serde(default)]
     #[allow(dead_code)]
     discord_voice_flowseal: bool,
@@ -141,6 +150,7 @@ impl Default for SettingsWire {
             start_minimized: d.start_minimized,
             game_filter: d.game_filter,
             use_youtube_hostlist: d.use_youtube_hostlist,
+            auto_pause_on_vpn: d.auto_pause_on_vpn,
             discord_voice_flowseal: false,
             onboarding_completed_version: d.onboarding_completed_version,
             intro_shown_install_id: d.intro_shown_install_id,
@@ -159,6 +169,7 @@ impl From<SettingsWire> for Settings {
             start_minimized: wire.start_minimized,
             game_filter: wire.game_filter,
             use_youtube_hostlist: wire.use_youtube_hostlist,
+            auto_pause_on_vpn: wire.auto_pause_on_vpn,
             onboarding_completed_version: wire.onboarding_completed_version,
             intro_shown_install_id: wire.intro_shown_install_id,
             initial_benchmark_completed: wire.initial_benchmark_completed,
@@ -176,6 +187,7 @@ impl Default for Settings {
             start_minimized: false,
             game_filter: false,
             use_youtube_hostlist: true,
+            auto_pause_on_vpn: true,
             onboarding_completed_version: None,
             intro_shown_install_id: None,
             initial_benchmark_completed: false,
@@ -351,7 +363,7 @@ pub struct StateSnapshot {
     pub should_show_intro: bool,
     pub should_run_initial_benchmark: bool,
     pub has_benchmark_report: bool,
-    pub conflicting_vpns: Vec<String>,
+    pub active_vpn_name: Option<String>,
 }
 
 #[cfg(test)]
@@ -365,6 +377,7 @@ mod tests {
         assert_eq!(settings.driver_mode, DriverMode::Balanced);
         assert!(!settings.game_filter);
         assert!(settings.use_youtube_hostlist);
+        assert!(settings.auto_pause_on_vpn);
     }
 
     #[test]
@@ -414,6 +427,7 @@ mod tests {
             assert!(parsed.auto_connect);
             assert!(parsed.game_filter);
             assert!(!parsed.use_youtube_hostlist);
+            assert!(parsed.auto_pause_on_vpn);
             assert_eq!(parsed.onboarding_completed_version.as_deref(), Some("0.2.2"));
             assert_eq!(parsed.intro_shown_install_id.as_deref(), Some("install-2"));
             assert!(parsed.initial_benchmark_completed);
@@ -442,7 +456,8 @@ mod tests {
             start_minimized: false,
             game_filter: true,
             use_youtube_hostlist: true,
-            onboarding_completed_version: Some("0.2.2".to_string()),
+            auto_pause_on_vpn: false,
+            onboarding_completed_version: Some("0.2.3".to_string()),
             intro_shown_install_id: Some("install-2".to_string()),
             initial_benchmark_completed: true,
         };

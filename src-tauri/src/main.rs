@@ -10,6 +10,7 @@ mod models;
 mod strategies;
 mod tray;
 mod updater;
+mod vpn;
 
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
@@ -28,6 +29,7 @@ enum SettingFlag {
     StartMinimized,
     GameFilter,
     UseYoutubeHostlist,
+    AutoPauseOnVpn,
 }
 
 impl SettingFlag {
@@ -38,6 +40,7 @@ impl SettingFlag {
             SettingFlag::StartMinimized => "start_minimized",
             SettingFlag::GameFilter => "game_filter",
             SettingFlag::UseYoutubeHostlist => "use_youtube_hostlist",
+            SettingFlag::AutoPauseOnVpn => "auto_pause_on_vpn",
         }
     }
 }
@@ -360,6 +363,9 @@ fn main() {
                 });
             }
 
+            // Тихий наблюдатель активного VPN-туннеля/прокси для автопаузы без уведомлений
+            state.start_vpn_watcher(handle.clone());
+
             // Фоновая проверка обновлений GitHub Releases при каждом запуске (без автоскачивания)
             {
                 let handle_clone = handle.clone();
@@ -433,6 +439,11 @@ mod tests {
             serde_json::from_str("\"use_youtube_hostlist\"").expect("deserialize");
         assert_eq!(yt, SettingFlag::UseYoutubeHostlist);
         assert_eq!(yt.as_str(), "use_youtube_hostlist");
+
+        let vp: SettingFlag =
+            serde_json::from_str("\"auto_pause_on_vpn\"").expect("deserialize");
+        assert_eq!(vp, SettingFlag::AutoPauseOnVpn);
+        assert_eq!(vp.as_str(), "auto_pause_on_vpn");
 
         assert!(serde_json::from_str::<SettingFlag>("\"discord_voice_flowseal\"").is_err());
     }

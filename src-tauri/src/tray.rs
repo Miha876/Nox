@@ -14,21 +14,22 @@ pub const TRAY_ID: &str = "nox-main-tray";
 fn make_tray_icon(status: EngineStatus) -> Image<'static> {
     let style = match status {
         EngineStatus::Active | EngineStatus::Connecting => IconStyle::Active,
-        EngineStatus::Idle | EngineStatus::Error => IconStyle::Idle,
+        EngineStatus::Idle | EngineStatus::Paused | EngineStatus::Error => IconStyle::Idle,
     };
     Image::new_owned(render_rgba(32, style), 32, 32)
 }
 
 fn make_tooltip(snap: &StateSnapshot) -> String {
     if snap.benchmark_running {
-        return "Nox — Тестирование стратегий ALT…".to_string();
+        return "Nox — Подбор стратегии ALT…".to_string();
     }
     match snap.status {
         EngineStatus::Active => format!(
             "Nox — Активен ({})",
             snap.settings.strategy_id.display_name()
         ),
-        EngineStatus::Connecting => "Nox — Запуск winws2…".to_string(),
+        EngineStatus::Paused => "Nox — Пауза (активен VPN)".to_string(),
+        EngineStatus::Connecting => "Nox — Подключение…".to_string(),
         EngineStatus::Error => "Nox — Ошибка запуска".to_string(),
         EngineStatus::Idle => "Nox — Остановлен".to_string(),
     }
@@ -43,14 +44,15 @@ fn build_tray_menu(app: &AppHandle, snap: &StateSnapshot) -> tauri::Result<Menu<
     let controls_enabled = !snap.benchmark_running;
 
     let status_text = if snap.benchmark_running {
-        "Nox · Тест стратегий ALT…".to_string()
+        "Nox · Подбор стратегии…".to_string()
     } else {
         match snap.status {
             EngineStatus::Active => format!(
                 "Nox · Активен ({})",
                 snap.settings.strategy_id.display_name()
             ),
-            EngineStatus::Connecting => "Nox · Запуск…".to_string(),
+            EngineStatus::Paused => "Nox · Пауза (активен VPN)".to_string(),
+            EngineStatus::Connecting => "Nox · Подключение…".to_string(),
             EngineStatus::Error => "Nox · Ошибка".to_string(),
             EngineStatus::Idle => "Nox · Остановлен".to_string(),
         }
@@ -73,10 +75,12 @@ fn build_tray_menu(app: &AppHandle, snap: &StateSnapshot) -> tauri::Result<Menu<
     )?;
 
     let power_label = if snap.benchmark_running {
-        "Идёт тест ALT…"
+        "Идёт подбор ALT…"
     } else {
         match snap.status {
-            EngineStatus::Active | EngineStatus::Connecting => "Остановить обход",
+            EngineStatus::Active | EngineStatus::Connecting | EngineStatus::Paused => {
+                "Остановить обход"
+            }
             EngineStatus::Idle | EngineStatus::Error => "Включить обход",
         }
     };
@@ -225,7 +229,7 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
                     return;
                 }
                 match snap.status {
-                    EngineStatus::Active | EngineStatus::Connecting => {
+                    EngineStatus::Active | EngineStatus::Connecting | EngineStatus::Paused => {
                         let _ = state.stop_engine(&app_clone);
                     }
                     EngineStatus::Idle | EngineStatus::Error => {

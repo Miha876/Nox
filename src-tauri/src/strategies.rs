@@ -97,6 +97,17 @@ fn engine_file_arg(engine_dir: &Path, rel_parts: &[&str]) -> String {
 /// Все параметры жёстко заданы в коде на основе `preset2_example.cmd` из официального
 /// `bol-van/zapret-win-bundle`. Пользовательский ввод не может подставлять произвольные флаги.
 pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> {
+    build_winws2_args_with_exclude(engine_dir, settings, None)
+}
+
+/// Формирует список аргументов для `winws2.exe` с опциональным `--ipset-exclude`
+/// (исключение локальных, приватных и FakeIP-подсетей VPN-клиентов).
+pub fn build_winws2_args_with_exclude(
+    engine_dir: &Path,
+    settings: &Settings,
+    ipset_exclude: Option<&Path>,
+) -> Vec<String> {
+    let exclude_arg = ipset_exclude.map(|p| format!("--ipset-exclude={}", clean_win_path(p)));
     let include_quic = !matches!(settings.driver_mode, DriverMode::Tcp);
     let include_udp_extended =
         matches!(settings.driver_mode, DriverMode::Extended) || settings.game_filter;
@@ -149,6 +160,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
     // 1. HTTP (TCP 80)
     args.push("--filter-tcp=80".to_string());
     args.push("--filter-l7=http".to_string());
+    if let Some(ref ex) = exclude_arg {
+        args.push(ex.clone());
+    }
     args.push("--out-range=-d10".to_string());
     args.push("--payload=http_req".to_string());
     match settings.strategy_id {
@@ -185,6 +199,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
         args.push("--filter-tcp=443".to_string());
         args.push("--filter-l7=tls".to_string());
         args.push(format!("--hostlist={hostlist_youtube}"));
+        if let Some(ref ex) = exclude_arg {
+            args.push(ex.clone());
+        }
         args.push("--out-range=-d10".to_string());
         args.push("--payload=tls_client_hello".to_string());
         push_tls_youtube_desync(&mut args, settings.strategy_id);
@@ -194,6 +211,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
     args.push("--new".to_string());
     args.push("--filter-tcp=443".to_string());
     args.push("--filter-l7=tls".to_string());
+    if let Some(ref ex) = exclude_arg {
+        args.push(ex.clone());
+    }
     args.push("--out-range=-d10".to_string());
     args.push("--payload=tls_client_hello".to_string());
     push_tls_general_desync(&mut args, settings.strategy_id);
@@ -211,6 +231,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
             args.push("--filter-udp=443".to_string());
             args.push("--filter-l7=quic".to_string());
             args.push(format!("--hostlist={hostlist_youtube}"));
+            if let Some(ref ex) = exclude_arg {
+                args.push(ex.clone());
+            }
             args.push("--payload=quic_initial".to_string());
             args.push(format!("--lua-desync=fake:blob=quic_google:repeats={quic_repeats}"));
         }
@@ -218,6 +241,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
         args.push("--new".to_string());
         args.push("--filter-udp=443".to_string());
         args.push("--filter-l7=quic".to_string());
+        if let Some(ref ex) = exclude_arg {
+            args.push(ex.clone());
+        }
         args.push("--payload=quic_initial".to_string());
         args.push(format!(
             "--lua-desync=fake:blob=fake_default_quic:repeats={quic_repeats}"
@@ -229,6 +255,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
     args.push("--new".to_string());
     args.push("--filter-udp=19294-19344,50000-50100".to_string());
     args.push("--filter-l7=discord,stun".to_string());
+    if let Some(ref ex) = exclude_arg {
+        args.push(ex.clone());
+    }
     args.push("--payload=discord_ip_discovery,stun".to_string());
     args.push("--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6".to_string());
 
@@ -236,6 +265,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
     args.push("--new".to_string());
     args.push("--filter-tcp=2053,2083,2087,2096,8443".to_string());
     args.push("--hostlist-domains=discord.media".to_string());
+    if let Some(ref ex) = exclude_arg {
+        args.push(ex.clone());
+    }
     args.push("--payload=tls_client_hello".to_string());
     args.push(
         "--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google".to_string(),
@@ -245,6 +277,9 @@ pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> 
     if include_udp_extended {
         args.push("--new".to_string());
         args.push("--filter-l7=wireguard".to_string());
+        if let Some(ref ex) = exclude_arg {
+            args.push(ex.clone());
+        }
         args.push("--payload=wireguard_initiation,wireguard_cookie".to_string());
         args.push(
             "--lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=2".to_string(),
@@ -1027,5 +1062,24 @@ mod tests {
     fn strips_verbatim_windows_prefix() {
         let p = Path::new(r"\\?\C:\Program Files\Nox\engine\winws2.exe");
         assert_eq!(clean_win_path(p), r"C:\Program Files\Nox\engine\winws2.exe");
+    }
+
+    #[test]
+    fn adds_ipset_exclude_to_every_profile_without_duplicates() {
+        let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
+        let ex = PathBuf::from(r"C:\Users\Test\AppData\Local\Nox\ipset-exclude.txt");
+        let settings = Settings {
+            driver_mode: DriverMode::Extended,
+            use_youtube_hostlist: true,
+            ..Settings::default()
+        };
+        let args = build_winws2_args_with_exclude(&dir, &settings, Some(&ex));
+        let (_, profiles) = split_global_and_profiles(&args);
+        let expected_flag = r"--ipset-exclude=C:\Users\Test\AppData\Local\Nox\ipset-exclude.txt";
+        assert_eq!(profiles.len(), 8);
+        for profile in profiles {
+            let count = profile.iter().filter(|a| a.as_str() == expected_flag).count();
+            assert_eq!(count, 1, "expected single --ipset-exclude in {profile:?}");
+        }
     }
 }

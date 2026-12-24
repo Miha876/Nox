@@ -9,6 +9,14 @@
 <body>
   <div class="stage" id="stage" data-state="idle">
     <main class="window" id="noxWindow" aria-label="Окно приложения Nox">
+      <!-- Ambient Liquid Glass backdrop layer -->
+      <div class="ambient-layer" aria-hidden="true">
+        <span class="ambient-blob blob-a"></span>
+        <span class="ambient-blob blob-b"></span>
+        <span class="ambient-blob blob-c"></span>
+      </div>
+      <div class="window-sheen" aria-hidden="true"></div>
+
       <!-- Custom Windows Titlebar -->
       <header class="titlebar" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
@@ -20,7 +28,7 @@
           </span>
           <span class="brand-name" data-tauri-drag-region>Nox</span>
           <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
-            v0.2.2
+            v0.2.3
           </button>
         </div>
 
@@ -59,7 +67,7 @@
         <div class="info-meta-list">
           <div class="info-meta-row">
             <span>Версия</span>
-            <span id="aboutVersion">0.2.2</span>
+            <span id="aboutVersion">v0.2.3</span>
           </div>
           <div class="info-meta-row">
             <span>Автор</span>
@@ -79,31 +87,19 @@
           <div class="hero-zone">
             <div class="nox-orb-wrap">
               <div class="orb-corona" aria-hidden="true"></div>
+              <div class="orb-ring orb-ring-outer" aria-hidden="true"></div>
+              <div class="orb-ring orb-ring-inner" aria-hidden="true"></div>
+              <div class="orb-ripple" id="orbRipple" aria-hidden="true"></div>
 
               <svg class="orb-dial-svg" viewBox="0 0 214 214" aria-hidden="true">
                 <defs>
                   <linearGradient id="violetArcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#e9d5ff"/>
-                    <stop offset="48%" stop-color="#a78bfa"/>
-                    <stop offset="100%" stop-color="#6d28d9"/>
-                  </linearGradient>
-                  <radialGradient id="orbitDotGlow" cx="50%" cy="50%" r="50%">
                     <stop offset="0%" stop-color="#f5f3ff"/>
-                    <stop offset="55%" stop-color="#a78bfa"/>
-                    <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
-                  </radialGradient>
+                    <stop offset="50%" stop-color="#8b7cf6"/>
+                    <stop offset="100%" stop-color="#5eead4"/>
+                  </linearGradient>
                 </defs>
-
                 <g id="dialTicksGroup" class="dial-ticks"></g>
-                <circle class="dial-track" cx="107" cy="107" r="90"></circle>
-                <circle class="dial-arc" cx="107" cy="107" r="90"></circle>
-
-                <g class="dial-orbit-group">
-                  <circle cx="107" cy="17" r="4.2" fill="url(#orbitDotGlow)"></circle>
-                  <circle cx="107" cy="17" r="1.7" fill="#f5f3ff"></circle>
-                  <path d="M 183 62 A 88 88 0 0 1 193 90" fill="none" stroke="rgba(196,181,253,0.45)" stroke-width="1.2" stroke-linecap="round"/>
-                  <path d="M 31 152 A 88 88 0 0 1 21 124" fill="none" stroke="rgba(167,139,250,0.32)" stroke-width="1.2" stroke-linecap="round"/>
-                </g>
               </svg>
 
               <button
@@ -114,25 +110,13 @@
                 aria-label="Включить обход"
               >
                 <svg class="emblem-svg" viewBox="0 0 82 82" aria-hidden="true">
-                  <defs>
-                    <radialGradient id="emblemGlow" cx="50%" cy="48%" r="50%">
-                      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.45"/>
-                      <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.16"/>
-                      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
-                    </radialGradient>
-                  </defs>
-
-                  <circle class="emblem-halo" cx="41" cy="41" r="34"></circle>
-                  <circle class="emblem-ring" cx="41" cy="41" r="29"></circle>
-                  <line class="emblem-beam" x1="41" y1="15" x2="41" y2="26"></line>
-                  <line class="emblem-beam" x1="41" y1="56" x2="41" y2="67"></line>
                   <path
                     class="emblem-crescent"
-                    d="M46.6 24.4a16.8 16.8 0 1 0 10.6 25.1 13.4 13.4 0 0 1-17.2-17.4 13.2 13.2 0 0 1 6.6-7.7Z"
+                    d="M46.6 21.8a19.2 19.2 0 1 0 12.1 28.6 15.3 15.3 0 0 1-19.6-19.8 15 15 0 0 1 7.5-8.8Z"
                   ></path>
                   <path
                     class="emblem-spark"
-                    d="M49.5 29.8 50.8 33.4 54.4 34.7 50.8 36 49.5 39.6 48.2 36 44.6 34.7 48.2 33.4Z"
+                    d="M51 27.6 52.6 31.8 56.8 33.4 52.6 35 51 39.2 49.4 35 45.2 33.4 49.4 31.8Z"
                   ></path>
                 </svg>
               </button>
@@ -184,16 +168,16 @@
                 </div>
               </button>
 
-              <button type="button" class="quick-tile" id="quickAutoConnect" role="switch" aria-checked="false">
+              <button type="button" class="quick-tile" id="quickAutoPauseVpn" role="switch" aria-checked="true">
                 <div class="quick-tile-top">
                   <svg class="quick-tile-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path d="M11.1 2.4 4.8 11h4.6l-.5 6.6 6.3-8.6h-4.6l.5-6.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+                    <path d="M10 2.6 15.8 5v4.5c0 3.7-2.5 6.3-5.8 7.5-3.3-1.2-5.8-3.8-5.8-7.5V5L10 2.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
                   </svg>
                   <span class="switch-track"><span class="switch-thumb"></span></span>
                 </div>
                 <div>
-                  <div class="quick-tile-title">При старте</div>
-                  <div class="quick-tile-desc" id="quickAutoConnectDesc">Вручную</div>
+                  <div class="quick-tile-title">Совместимость VPN</div>
+                  <div class="quick-tile-desc" id="quickAutoPauseVpnDesc">Уступает VPN</div>
                 </div>
               </button>
             </div>
@@ -256,12 +240,21 @@
                 </div>
               </div>
               <div class="segment-control" role="radiogroup" aria-label="Режим работы">
+                <div class="segment-thumb" id="driverSegmentThumb" aria-hidden="true"></div>
                 <button type="button" class="segment-btn is-selected" data-driver="balanced" role="radio" aria-checked="true">Стандартный</button>
                 <button type="button" class="segment-btn" data-driver="tcp" role="radio" aria-checked="false">Только сайты</button>
                 <button type="button" class="segment-btn" data-driver="extended" role="radio" aria-checked="false">Полный</button>
               </div>
 
-              <button type="button" class="setting-row setting-row-top-border" data-setting="game_filter" role="switch" aria-checked="false">
+              <button type="button" class="setting-row setting-row-top-border" data-setting="auto_pause_on_vpn" role="switch" aria-checked="true">
+                <div class="setting-copy">
+                  <div class="setting-name">Совместимость с VPN</div>
+                  <div class="setting-hint">Автопауза при активном VPN или прокси</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+
+              <button type="button" class="setting-row" data-setting="game_filter" role="switch" aria-checked="false">
                 <div class="setting-copy">
                   <div class="setting-name">Обход VPN (WireGuard)</div>
                   <div class="setting-hint" id="settingGameFilterHint">Для подключения к VPN на базе WireGuard</div>
@@ -431,7 +424,7 @@
             </svg>
           </div>
           <div class="intro-wordmark">Nox</div>
-          <div class="intro-sub" id="introSub">v0.2.2</div>
+          <div class="intro-sub" id="introSub">v0.2.3</div>
           <div class="intro-progress-track" aria-hidden="true">
             <div class="intro-progress-fill"></div>
           </div>
@@ -556,7 +549,7 @@
           <div class="update-badge">Доступно обновление</div>
           <div class="modal-title" id="updateModalTitle">Вышла новая версия Nox</div>
           <div class="update-version-strip">
-            <span class="update-ver-pill" id="updateCurrentVer">v0.2.2</span>
+            <span class="update-ver-pill" id="updateCurrentVer">v0.2.3</span>
             <span class="update-arrow" aria-hidden="true">→</span>
             <span class="update-ver-pill is-new" id="updateLatestVer">v0.3.0</span>
           </div>

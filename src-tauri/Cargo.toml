@@ -1,6 +1,6 @@
 [package]
 name = "nox"
-version = "0.2.2"
+version = "0.2.3"
 description = "Локальная графическая оболочка управления winws2 (zapret2 bol-van) для Windows 10/11 x64"
 authors = ["Miha876"]
 license = "MIT"
@@ -25,9 +25,12 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   "Win32_Security",
-  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
+  "Win32_System_Registry",
   "Win32_System_Threading",
 ] }
 

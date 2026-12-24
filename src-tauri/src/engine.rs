@@ -18,9 +18,13 @@ use crate::models::{
     BenchmarkProgress, BenchmarkReport, DriverMode, EngineStatus, IntegrityReport, LogEntry,
     Settings, StateSnapshot, StrategyId, StrategyTestResult, UpdateInfo,
 };
-use crate::strategies::{all_strategies, build_winws2_args, clean_win_path, BUNDLE_COMMIT};
+use crate::strategies::{
+    all_strategies, build_winws2_args, build_winws2_args_with_exclude, clean_win_path,
+    BUNDLE_COMMIT,
+};
 use crate::tray;
 use crate::updater;
+use crate::vpn;
 
 const MAX_LOG_ENTRIES: usize = 300;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -175,89 +179,6 @@ impl LogStore {
     }
 }
 
-/// Сопоставляет список имён запущенных процессов с известными VPN/прокси/DPI-клиентами,
-/// которые могут конфликтовать с `winws2` при активном TUN-режиме или перехвате WinDivert.
-/// Фоновые службы (`warp-svc.exe`, `amneziavpn-service.exe`) намеренно исключены.
-pub fn match_conflicting_vpn_names<I, S>(process_names: I) -> Vec<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut found: Vec<String> = Vec::new();
-    for raw_name in process_names {
-        let lower = raw_name.as_ref().trim().to_ascii_lowercase();
-        let label = match lower.as_str() {
-            "happ.exe" | "happ-desktop.exe" => Some("Happ"),
-            "v2rayn.exe" => Some("v2rayN"),
-            "v2ray.exe" => Some("v2ray"),
-            "xray.exe" => Some("Xray"),
-            "sing-box.exe" => Some("sing-box"),
-            "hiddify.exe" | "hiddifynext.exe" => Some("Hiddify"),
-            "nekobox.exe" | "nekobox_core.exe" => Some("NekoBox"),
-            "nekoray.exe" => Some("NekoRay"),
-            "clash-verge.exe" => Some("Clash Verge"),
-            "mihomo.exe" => Some("Clash / Mihomo"),
-            "flclash.exe" => Some("FlClash"),
-            "amneziavpn.exe" => Some("AmneziaVPN"),
-            "wireguard.exe" => Some("WireGuard"),
-            "outline.exe" => Some("Outline"),
-            "openvpn.exe" => Some("OpenVPN"),
-            "winws.exe" => Some("zapret (winws)"),
-            "goodbyedpi.exe" => Some("GoodbyeDPI"),
-            _ => None,
-        };
-        if let Some(name) = label {
-            if !found.iter().any(|existing| existing == name) {
-                found.push(name.to_string());
-            }
-        }
-    }
-    found
-}
-
-/// Возвращает список запущенных на системе VPN/прокси/DPI-клиентов, которые могут мешать Nox.
-pub fn detect_conflicting_vpns() -> Vec<String> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-            TH32CS_SNAPPROCESS,
-        };
-
-        let mut names = Vec::new();
-        unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
-                return names;
-            }
-            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-
-            if Process32FirstW(snapshot, &mut entry) != 0 {
-                loop {
-                    let len = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    names.push(String::from_utf16_lossy(&entry.szExeFile[..len]));
-                    if Process32NextW(snapshot, &mut entry) == 0 {
-                        break;
-                    }
-                }
-            }
-            CloseHandle(snapshot);
-        }
-        match_conflicting_vpn_names(names)
-    }
-
-    #[cfg(not(windows))]
-    {
-        Vec::new()
-    }
-}
-
 struct RuntimeState {
     status: EngineStatus,
     pid: Option<u32>,
@@ -277,7 +198,8 @@ struct RuntimeState {
     initial_benchmark_handled_in_session: bool,
     last_benchmark_report: Option<BenchmarkReport>,
     available_update: Option<UpdateInfo>,
-    conflicting_vpns: Vec<String>,
+    desired_active: bool,
+    active_vpn_name: Option<String>,
 }
 
 /// Возвращает стабильный идентификатор установки для показа заставки:
@@ -323,7 +245,11 @@ fn apply_setting_flag(
         }
         "use_youtube_hostlist" => {
             settings.use_youtube_hostlist = value;
-            Ok("Отдельный профиль YouTube (list-youtube.txt)")
+            Ok("Усиление для YouTube")
+        }
+        "auto_pause_on_vpn" => {
+            settings.auto_pause_on_vpn = value;
+            Ok("Совместимость с VPN")
         }
         "auto_connect" => {
             settings.auto_connect = value;
@@ -463,7 +389,7 @@ impl RuntimeState {
             should_show_intro,
             should_run_initial_benchmark,
             has_benchmark_report: self.last_benchmark_report.is_some(),
-            conflicting_vpns: self.conflicting_vpns.clone(),
+            active_vpn_name: self.active_vpn_name.clone(),
         }
     }
 }
@@ -553,7 +479,8 @@ impl AppState {
                 initial_benchmark_handled_in_session: false,
                 last_benchmark_report: None,
                 available_update: None,
-                conflicting_vpns: Vec::new(),
+                desired_active: false,
+                active_vpn_name: None,
             })),
             process: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(LogStore::new())),
@@ -759,9 +686,11 @@ impl AppState {
         let (engine_dir, settings, is_elevated, generation) = {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             st.generation += 1;
+            st.desired_active = true;
             st.status = EngineStatus::Connecting;
             st.last_error = None;
             st.last_exit_code = None;
+            st.active_vpn_name = None;
             (
                 st.engine_dir.clone(),
                 st.settings.clone(),
@@ -770,6 +699,31 @@ impl AppState {
             )
         };
         self.emit_state(app);
+
+        // Тихая автопауза при реально активном VPN-туннеле или системном прокси — без уведомлений
+        if settings.auto_pause_on_vpn {
+            if let Some(vpn_name) = vpn::detect_active_vpn(settings.game_filter) {
+                {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    if st.generation != generation {
+                        return Ok(st.snapshot());
+                    }
+                    st.status = EngineStatus::Paused;
+                    st.pid = None;
+                    st.started_at_ms = None;
+                    st.active_vpn_name = Some(vpn_name.clone());
+                }
+                self.push_log(
+                    app,
+                    "sys",
+                    "sys",
+                    "VPN",
+                    format!("Активен {vpn_name} — Nox на паузе, включится автоматически после отключения"),
+                );
+                self.emit_state(app);
+                return Ok(self.snapshot());
+            }
+        }
 
         if cfg!(windows) && !is_elevated {
             let msg = "Для запуска winws2 и драйвера WinDivert требуются права администратора (UAC)"
@@ -796,8 +750,16 @@ impl AppState {
             );
         }
 
+        let ipset_exclude = match config::ensure_vpn_exclude_ipset() {
+            Ok(p) => Some(p),
+            Err(e) => {
+                self.push_log(app, "sys", "warn", "VPN", e);
+                None
+            }
+        };
+
         let winws2_exe = engine_dir.join("winws2.exe");
-        let args = build_winws2_args(&engine_dir, &settings);
+        let args = build_winws2_args_with_exclude(&engine_dir, &settings, ipset_exclude.as_deref());
 
         self.push_log(
             app,
@@ -894,7 +856,6 @@ impl AppState {
         }
 
         let started_ms = now_epoch_ms();
-        let conflicts = detect_conflicting_vpns();
         {
             let mut st = self.inner.lock().expect("runtime lock poisoned");
             if st.generation != generation {
@@ -905,7 +866,7 @@ impl AppState {
             st.started_at_ms = Some(started_ms);
             st.last_error = None;
             st.last_exit_code = None;
-            st.conflicting_vpns = conflicts.clone();
+            st.active_vpn_name = None;
         }
 
         self.push_log(
@@ -915,19 +876,6 @@ impl AppState {
             "активно",
             format!("Процесс winws2 запущен (PID {pid})"),
         );
-        if !conflicts.is_empty() {
-            self.push_log(
-                app,
-                "sys",
-                "warn",
-                "VPN",
-                format!(
-                    "Обнаружен запущенный VPN или другой обход: {} — при включённом TUN возможен конфликт с Nox",
-                    conflicts.join(", ")
-                ),
-            );
-            let _ = app.emit("nox://vpn-conflict", &conflicts);
-        }
         self.emit_state(app);
         self.spawn_exit_monitor(app.clone(), generation, pid);
 
@@ -947,7 +895,8 @@ impl AppState {
             st.started_at_ms = None;
             st.last_error = Some(message.clone());
             st.last_exit_code = exit_code;
-            st.conflicting_vpns.clear();
+            st.desired_active = false;
+            st.active_vpn_name = None;
         }
         self.push_log(app, "core", "err", "ошибка", message.clone());
         self.emit_state(app);
@@ -1036,6 +985,8 @@ impl AppState {
                     st.started_at_ms = None;
                     st.last_error = Some(msg.clone());
                     st.last_exit_code = code;
+                    st.desired_active = false;
+                    st.active_vpn_name = None;
                 }
                 state.push_log(&app, "core", "err", "сбой", msg);
                 state.emit_state(&app);
@@ -1063,7 +1014,8 @@ impl AppState {
             st.started_at_ms = None;
             st.last_error = None;
             st.last_exit_code = None;
-            st.conflicting_vpns.clear();
+            st.desired_active = false;
+            st.active_vpn_name = None;
         }
 
         if let Some(pid) = stopped_pid {
@@ -1078,6 +1030,86 @@ impl AppState {
 
         self.emit_state(app);
         Ok(self.snapshot())
+    }
+
+    /// Фоновый наблюдатель активных VPN-туннелей/прокси: тихо ставит Nox на паузу,
+    /// пока VPN подключён, и автоматически возобновляет обход после отключения VPN.
+    pub fn start_vpn_watcher(&self, app: AppHandle) {
+        let state = self.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(1500));
+
+            let Ok(_op) = state.engine_op_lock.try_lock() else {
+                continue;
+            };
+
+            let (status, desired_active, auto_pause, ignore_wg, bench, prev_vpn) = {
+                let st = state
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (
+                    st.status,
+                    st.desired_active,
+                    st.settings.auto_pause_on_vpn,
+                    st.settings.game_filter,
+                    st.benchmark_running,
+                    st.active_vpn_name.clone(),
+                )
+            };
+
+            if bench || !desired_active || !auto_pause {
+                continue;
+            }
+
+            let active_vpn = vpn::detect_active_vpn(ignore_wg);
+            match (status, active_vpn) {
+                (EngineStatus::Active, Some(vpn_name)) => {
+                    let _ = state.stop_child_only();
+                    {
+                        let mut st = state
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        st.generation += 1;
+                        st.status = EngineStatus::Paused;
+                        st.pid = None;
+                        st.started_at_ms = None;
+                        st.active_vpn_name = Some(vpn_name.clone());
+                    }
+                    state.push_log(
+                        &app,
+                        "sys",
+                        "sys",
+                        "VPN",
+                        format!("Активен {vpn_name} — Nox на паузе, чтобы не мешать VPN"),
+                    );
+                    state.emit_state(&app);
+                }
+                (EngineStatus::Paused, None) => {
+                    state.push_log(
+                        &app,
+                        "sys",
+                        "ok",
+                        "VPN",
+                        "VPN отключён — автоматическое возобновление обхода",
+                    );
+                    let _ = state.start_engine_inner(&app);
+                }
+                (EngineStatus::Paused, Some(vpn_name)) => {
+                    if prev_vpn.as_deref() != Some(vpn_name.as_str()) {
+                        let mut st = state
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        st.active_vpn_name = Some(vpn_name);
+                        drop(st);
+                        state.emit_state(&app);
+                    }
+                }
+                _ => {}
+            }
+        });
     }
 
     /// Тихая гарантированная остановка собственного процесса при завершении Nox.
@@ -1277,6 +1309,37 @@ impl AppState {
             format!("{label}: {}", if value { "включено" } else { "выключено" }),
         );
 
+        if flag_name == "auto_pause_on_vpn" && !self.is_benchmark_running() {
+            let _op = self.engine_op_lock.lock().expect("engine op lock poisoned");
+            let (status, desired_active, ignore_wg) = {
+                let st = self.inner.lock().expect("runtime lock poisoned");
+                (st.status, st.desired_active, st.settings.game_filter)
+            };
+            if desired_active && !value && status == EngineStatus::Paused {
+                return self.start_engine_inner(app);
+            }
+            if desired_active && value && status == EngineStatus::Active {
+                if let Some(vpn_name) = vpn::detect_active_vpn(ignore_wg) {
+                    let _ = self.stop_child_only();
+                    {
+                        let mut st = self.inner.lock().expect("runtime lock poisoned");
+                        st.generation += 1;
+                        st.status = EngineStatus::Paused;
+                        st.pid = None;
+                        st.started_at_ms = None;
+                        st.active_vpn_name = Some(vpn_name.clone());
+                    }
+                    self.push_log(
+                        app,
+                        "sys",
+                        "sys",
+                        "VPN",
+                        format!("Активен {vpn_name} — Nox на паузе, чтобы не мешать VPN"),
+                    );
+                }
+            }
+        }
+
         self.emit_state(app);
         Ok(self.snapshot())
     }
@@ -1442,8 +1505,11 @@ impl AppState {
                 st.settings.onboarding_completed_version.as_deref(),
             );
             let prev_strategy = st.settings.strategy_id;
-            let prev_was_active =
-                matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
+            let prev_was_active = st.desired_active
+                || matches!(
+                    st.status,
+                    EngineStatus::Active | EngineStatus::Connecting | EngineStatus::Paused
+                );
             let base_settings = st.settings.clone();
             let engine_dir = st.engine_dir.clone();
             let is_elevated = st.is_elevated;
@@ -1458,7 +1524,7 @@ impl AppState {
             st.started_at_ms = None;
             st.last_error = None;
             st.last_exit_code = None;
-            st.conflicting_vpns.clear();
+            st.active_vpn_name = None;
             self.benchmark_cancel.store(false, Ordering::SeqCst);
             drop(st);
 
@@ -2293,23 +2359,18 @@ mod tests {
     }
 
     #[test]
-    fn match_conflicting_vpn_names_detects_known_clients_and_ignores_background_services() {
-        let detected = match_conflicting_vpn_names([
-            "explorer.exe",
-            "Happ.exe",
-            "XRAY.EXE",
-            "happ-desktop.exe",
-            "v2rayN.exe",
-            "HiddifyNext.exe",
-            "warp-svc.exe",
-            "amneziavpn-service.exe",
-            "discord.exe",
-        ]);
-        assert_eq!(detected, vec!["Happ", "Xray", "v2rayN", "Hiddify"]);
+    fn auto_pause_on_vpn_setting_updates_without_requiring_engine_flag_restart() {
+        assert!(!setting_flag_affects_engine("auto_pause_on_vpn"));
+        let mut settings = Settings::default();
+        assert!(settings.auto_pause_on_vpn);
 
-        assert!(match_conflicting_vpn_names(["chrome.exe", "warp-svc.exe", "winws2.exe"]).is_empty());
+        let label = apply_setting_flag(&mut settings, "auto_pause_on_vpn", false)
+            .expect("auto_pause_on_vpn should apply");
+        assert_eq!(label, "Совместимость с VPN");
+        assert!(!settings.auto_pause_on_vpn);
 
-        let legacy_bypass = match_conflicting_vpn_names(["winws.exe", "GoodbyeDPI.exe", "WINWS.EXE"]);
-        assert_eq!(legacy_bypass, vec!["zapret (winws)", "GoodbyeDPI"]);
+        apply_setting_flag(&mut settings, "auto_pause_on_vpn", true)
+            .expect("auto_pause_on_vpn should turn on");
+        assert!(settings.auto_pause_on_vpn);
     }
 }

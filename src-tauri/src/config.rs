@@ -10,6 +10,25 @@ use crate::models::Settings;
 /// Имя файла-маркера установки, создаваемого установщиком Inno Setup рядом с `Nox.exe`.
 pub const INSTALL_ID_FILENAME: &str = "nox-install.id";
 
+/// Имя файла исключений локальных, приватных и FakeIP-подсетей для совместимости с VPN.
+pub const VPN_EXCLUDE_IPSET_FILENAME: &str = "ipset-exclude.txt";
+
+const VPN_EXCLUDE_SUBNETS: &str = "\
+0.0.0.0/8\n\
+10.0.0.0/8\n\
+100.64.0.0/10\n\
+127.0.0.0/8\n\
+169.254.0.0/16\n\
+172.16.0.0/12\n\
+192.168.0.0/16\n\
+198.18.0.0/15\n\
+224.0.0.0/4\n\
+240.0.0.0/4\n\
+::1/128\n\
+::/128\n\
+fc00::/7\n\
+fe80::/10\n";
+
 const MAX_INSTALL_ID_FILE_BYTES: u64 = 1024;
 const MAX_INSTALL_ID_LEN: usize = 256;
 
@@ -78,6 +97,43 @@ pub fn load_settings_state_from(path: &Path) -> LoadedSettings {
             existed_on_disk: false,
         },
     }
+}
+
+/// Атомарно создаёт или обновляет файл `ipset-exclude.txt` в указанном каталоге данных.
+pub fn ensure_vpn_exclude_ipset_in(dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join(VPN_EXCLUDE_IPSET_FILENAME);
+    if let Ok(existing) = fs::read_to_string(&path) {
+        if existing == VPN_EXCLUDE_SUBNETS {
+            return Ok(path);
+        }
+    }
+
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Не удалось создать каталог исключений VPN: {e}"))?;
+
+    let (tmp_path, mut tmp_file) = create_unique_temp_file(&path)?;
+    let write_res = match tmp_file.write_all(VPN_EXCLUDE_SUBNETS.as_bytes()) {
+        Ok(()) => tmp_file.sync_all(),
+        Err(e) => Err(e),
+    };
+    drop(tmp_file);
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Не удалось записать ipset-exclude.txt: {e}"));
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Не удалось обновить ipset-exclude.txt: {e}"));
+    }
+
+    Ok(path)
+}
+
+/// Возвращает путь к `%LOCALAPPDATA%\Nox\ipset-exclude.txt`, создавая файл при необходимости.
+pub fn ensure_vpn_exclude_ipset() -> Result<PathBuf, String> {
+    ensure_vpn_exclude_ipset_in(&app_data_dir())
 }
 
 pub fn save_settings(settings: &Settings) -> Result<(), String> {
@@ -239,6 +295,7 @@ mod tests {
             start_minimized: true,
             game_filter: true,
             use_youtube_hostlist: false,
+            auto_pause_on_vpn: true,
             onboarding_completed_version: Some("0.2.1".to_string()),
             intro_shown_install_id: Some("20261224-9f8e7d6c".to_string()),
             initial_benchmark_completed: true,
@@ -546,6 +603,7 @@ mod tests {
             start_minimized: false,
             game_filter: false,
             use_youtube_hostlist: true,
+            auto_pause_on_vpn: true,
             onboarding_completed_version: Some("0.2.0".to_string()),
             intro_shown_install_id: Some("install-first".to_string()),
             initial_benchmark_completed: false,
@@ -564,6 +622,7 @@ mod tests {
             start_minimized: true,
             game_filter: true,
             use_youtube_hostlist: false,
+            auto_pause_on_vpn: false,
             onboarding_completed_version: Some("0.2.1".to_string()),
             intro_shown_install_id: Some("install-second".to_string()),
             initial_benchmark_completed: true,
@@ -587,5 +646,20 @@ mod tests {
             );
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn ensures_vpn_exclude_ipset_with_private_and_fakeip_ranges() {
+        let dir = temp_dir("ipset_exclude");
+        let path = ensure_vpn_exclude_ipset_in(&dir).expect("create ipset-exclude");
+        assert!(path.is_file());
+        let text = fs::read_to_string(&path).expect("read ipset-exclude");
+        assert!(text.contains("127.0.0.0/8"));
+        assert!(text.contains("10.0.0.0/8"));
+        assert!(text.contains("192.168.0.0/16"));
+        assert!(text.contains("198.18.0.0/15"));
+        assert!(text.contains("fc00::/7"));
+        assert!(text.contains("fe80::/10"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
