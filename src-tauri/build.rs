@@ -1,0 +1,104 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[path = "src/icon_gen.rs"]
+mod icon_gen;
+
+const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity
+    version="0.1.0.0"
+    processorArchitecture="amd64"
+    name="io.github.miha876.nox"
+    type="win32"
+  />
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
+fn ensure_file_bytes(path: &Path, bytes: &[u8]) {
+    if fs::read(path).ok().as_deref() == Some(bytes) {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("failed to create icons directory");
+    }
+    fs::write(path, bytes).expect("failed to write generated icon");
+}
+
+fn generate_app_icons(manifest_dir: &Path) {
+    let icons_dir = manifest_dir.join("icons");
+    let png_32 = icon_gen::encode_png(32, 32, &icon_gen::render_rgba(32, icon_gen::IconStyle::Active));
+    let png_128 = icon_gen::encode_png(128, 128, &icon_gen::render_rgba(128, icon_gen::IconStyle::Active));
+    let ico = icon_gen::encode_ico(icon_gen::IconStyle::Active);
+
+    ensure_file_bytes(&icons_dir.join("32x32.png"), &png_32);
+    ensure_file_bytes(&icons_dir.join("128x128.png"), &png_128);
+    ensure_file_bytes(&icons_dir.join("icon.ico"), &ico);
+}
+
+fn prepare_embedded_manifest(manifest_dir: &Path) {
+    let src_manifest = manifest_dir.join("embedded_manifest.json");
+    println!("cargo:rerun-if-changed={}", src_manifest.display());
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
+    let dst = out_dir.join("embedded_manifest.json");
+
+    if src_manifest.is_file() {
+        let content = fs::read_to_string(&src_manifest).expect("failed to read embedded_manifest.json");
+        fs::write(&dst, content).expect("failed to copy embedded_manifest.json into OUT_DIR");
+    } else {
+        fs::write(&dst, "null").expect("failed to write placeholder embedded_manifest.json");
+    }
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=src/icon_gen.rs");
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-env-changed=NOX_EMBED_UAC_MANIFEST");
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"));
+    generate_app_icons(&manifest_dir);
+    prepare_embedded_manifest(&manifest_dir);
+
+    let embed_uac = env::var("PROFILE").as_deref() == Ok("release")
+        || env::var("NOX_EMBED_UAC_MANIFEST").as_deref() == Ok("1");
+
+    let mut attrs = tauri_build::Attributes::new();
+    if embed_uac {
+        let windows = tauri_build::WindowsAttributes::new().app_manifest(UAC_MANIFEST);
+        attrs = attrs.windows_attributes(windows);
+    }
+
+    tauri_build::try_build(attrs).expect("failed to run tauri-build");
+}

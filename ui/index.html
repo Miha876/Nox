@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nox</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="stage" id="stage" data-state="idle">
+    <main class="window" id="noxWindow" aria-label="Окно приложения Nox">
+      <!-- Custom Windows Titlebar -->
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="brand-mark" aria-hidden="true" data-tauri-drag-region>
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M16.8 15.6A6.8 6.8 0 0 1 8.4 7.2a6.9 6.9 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <path d="M15.5 5.5v4.2M13.4 7.6h4.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="brand-name" data-tauri-drag-region>Nox</span>
+          <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
+            v0.1.0
+          </button>
+        </div>
+
+        <div class="window-controls">
+          <button type="button" class="win-btn" id="btnToTray" title="Свернуть в трей" aria-label="Свернуть в трей">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="M8 3.2v6.6m0 0-2.6-2.5M8 9.8l2.6-2.5M3.5 12.4h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button type="button" class="win-btn" id="btnMinimize" title="Свернуть" aria-label="Свернуть окно">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="M3.5 8.5h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button type="button" class="win-btn close" id="btnClose" title="Закрыть" aria-label="Закрыть окно">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- About & Security Popover -->
+      <div class="info-popover" id="aboutPopover" role="dialog" aria-label="О программе Nox">
+        <div class="info-popover-head">
+          <span>Nox · zapret2 (bol-van)</span>
+          <button type="button" class="win-btn win-btn-sm" id="closeAboutPopover" aria-label="Закрыть окно сведений">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="M4.5 4.5l7 7m0-7-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <p>
+          Локальный Windows-клиент управления штатным <strong>winws2.exe</strong> из официального
+          <strong>bol-van/zapret-win-bundle</strong> без телеметрии и сторонних серверов.
+        </p>
+        <div class="info-meta-list">
+          <div class="info-meta-row">
+            <span>Сборка bundle</span>
+            <code id="aboutCommit">12ca9245f2</code>
+          </div>
+          <div class="info-meta-row">
+            <span>Целостность</span>
+            <span id="aboutIntegrity">Проверка…</span>
+          </div>
+          <div class="info-meta-row">
+            <span>Права UAC</span>
+            <span id="aboutUac">—</span>
+          </div>
+          <div class="info-meta-row">
+            <span>Лицензия Nox</span>
+            <span>MIT</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Views Container -->
+      <div class="workspace">
+        <!-- HOME VIEW -->
+        <section class="view home-view is-active" id="view-home" role="tabpanel" aria-labelledby="tab-home">
+          <div class="hero-zone">
+            <div class="nox-orb-wrap">
+              <div class="orb-corona" aria-hidden="true"></div>
+
+              <svg class="orb-dial-svg" viewBox="0 0 214 214" aria-hidden="true">
+                <defs>
+                  <linearGradient id="violetArcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#e9d5ff"/>
+                    <stop offset="48%" stop-color="#a78bfa"/>
+                    <stop offset="100%" stop-color="#6d28d9"/>
+                  </linearGradient>
+                  <radialGradient id="orbitDotGlow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#f5f3ff"/>
+                    <stop offset="55%" stop-color="#a78bfa"/>
+                    <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+
+                <g id="dialTicksGroup" class="dial-ticks"></g>
+                <circle class="dial-track" cx="107" cy="107" r="90"></circle>
+                <circle class="dial-arc" cx="107" cy="107" r="90"></circle>
+
+                <g class="dial-orbit-group">
+                  <circle cx="107" cy="17" r="4.2" fill="url(#orbitDotGlow)"></circle>
+                  <circle cx="107" cy="17" r="1.7" fill="#f5f3ff"></circle>
+                  <path d="M 183 62 A 88 88 0 0 1 193 90" fill="none" stroke="rgba(196,181,253,0.45)" stroke-width="1.2" stroke-linecap="round"/>
+                  <path d="M 31 152 A 88 88 0 0 1 21 124" fill="none" stroke="rgba(167,139,250,0.32)" stroke-width="1.2" stroke-linecap="round"/>
+                </g>
+              </svg>
+
+              <button
+                type="button"
+                class="nox-switch"
+                id="mainSwitch"
+                aria-pressed="false"
+                aria-label="Включить обход zapret2"
+              >
+                <svg class="emblem-svg" viewBox="0 0 82 82" aria-hidden="true">
+                  <defs>
+                    <radialGradient id="emblemGlow" cx="50%" cy="48%" r="50%">
+                      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.45"/>
+                      <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.16"/>
+                      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+                    </radialGradient>
+                  </defs>
+
+                  <circle class="emblem-halo" cx="41" cy="41" r="34"></circle>
+                  <circle class="emblem-ring" cx="41" cy="41" r="29"></circle>
+                  <line class="emblem-beam" x1="41" y1="15" x2="41" y2="26"></line>
+                  <line class="emblem-beam" x1="41" y1="56" x2="41" y2="67"></line>
+                  <path
+                    class="emblem-crescent"
+                    d="M46.6 24.4a16.8 16.8 0 1 0 10.6 25.1 13.4 13.4 0 0 1-17.2-17.4 13.2 13.2 0 0 1 6.6-7.7Z"
+                  ></path>
+                  <path
+                    class="emblem-spark"
+                    d="M49.5 29.8 50.8 33.4 54.4 34.7 50.8 36 49.5 39.6 48.2 36 44.6 34.7 48.2 33.4Z"
+                  ></path>
+                </svg>
+              </button>
+            </div>
+
+            <div class="status-readout" aria-live="polite">
+              <div class="status-title">
+                <span class="status-led" aria-hidden="true"></span>
+                <span id="statusHeadline">Остановлен</span>
+              </div>
+              <div class="status-meta" id="statusMeta">Нажмите, чтобы запустить winws2</div>
+              <div class="status-metrics" id="statusMetrics">
+                <span>Сессия <strong class="metric-val" id="metricTimer">00:00:00</strong></span>
+                <span>Процесс <strong class="metric-val" id="metricPid">—</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Primary Controls -->
+          <div class="controls-stack">
+            <button type="button" class="strategy-trigger" id="openStrategyDrawer" aria-haspopup="dialog">
+              <div class="strategy-left">
+                <span class="icon-badge" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M4 7h9m4 0h3M13 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4 17h3m4 0h9M7 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4 12h12m4 0h0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <div class="strategy-text">
+                  <div class="strategy-label">Стратегия zapret2</div>
+                  <div class="strategy-value" id="activeStrategyName">ALT</div>
+                  <div class="strategy-sub" id="activeStrategyDesc">preset2_example · fake + multidisorder + QUIC</div>
+                </div>
+              </div>
+              <svg class="strategy-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M6 3.8 10.2 8 6 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
+            <div class="quick-grid">
+              <button type="button" class="quick-tile" id="quickAutostart" role="switch" aria-checked="false">
+                <div class="quick-tile-top">
+                  <svg class="quick-tile-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M10 3.2v4.6m3.9-2.2a6.4 6.4 0 1 1-7.8 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </div>
+                <div>
+                  <div class="quick-tile-title">Автозагрузка</div>
+                  <div class="quick-tile-desc" id="quickAutostartDesc">Отключена</div>
+                </div>
+              </button>
+
+              <button type="button" class="quick-tile" id="quickGameFilter" role="switch" aria-checked="false">
+                <div class="quick-tile-top">
+                  <svg class="quick-tile-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5.2 13.8 3.6 15.4a1.6 1.6 0 0 1-2.6-1.4l.7-4.7A3.8 3.8 0 0 1 5.4 6h9.2a3.8 3.8 0 0 1 3.7 3.3l.7 4.7a1.6 1.6 0 0 1-2.6 1.4l-1.6-1.6a2.2 2.2 0 0 0-1.6-.6H6.8a2.2 2.2 0 0 0-1.6.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+                    <path d="M6.8 9.6v2.2M5.7 10.7h2.2M13.2 9.9h.01M14.7 11.1h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </div>
+                <div>
+                  <div class="quick-tile-title">UDP-фильтр</div>
+                  <div class="quick-tile-desc" id="quickGameFilterDesc">Discord / STUN / WG</div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS VIEW -->
+        <section class="view" id="view-settings" role="tabpanel" aria-labelledby="tab-settings">
+          <div class="view-head">
+            <div>
+              <div class="view-title">Настройки</div>
+              <div class="view-subtitle">Локальные параметры клиента и ядра winws2</div>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="group-label">Запуск и системный трей</div>
+            <div class="group-list">
+              <button type="button" class="setting-row" id="settingAutostart" role="switch" aria-checked="false">
+                <div class="setting-copy">
+                  <div class="setting-name">Автозагрузка с Windows</div>
+                  <div class="setting-hint">Планировщик заданий (свёрнутой в трей)</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+
+              <button type="button" class="setting-row" data-setting="auto_connect" role="switch" aria-checked="false">
+                <div class="setting-copy">
+                  <div class="setting-name">Запускать обход при старте</div>
+                  <div class="setting-hint">Активировать выбранный ALT-профиль сразу</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+
+              <button type="button" class="setting-row" data-setting="minimize_to_tray" role="switch" aria-checked="true">
+                <div class="setting-copy">
+                  <div class="setting-name">Сворачивать в трей при закрытии</div>
+                  <div class="setting-hint">Кнопка закрытия прячет окно без остановки</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+
+              <button type="button" class="setting-row" data-setting="start_minimized" role="switch" aria-checked="false">
+                <div class="setting-copy">
+                  <div class="setting-name">Запускать свёрнутым в трей</div>
+                  <div class="setting-hint">Тихий старт в области уведомлений</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="group-label">Фильтрация zapret2 (bol-van)</div>
+            <div class="group-list">
+              <div class="setting-row setting-row-segment-head">
+                <div class="setting-copy">
+                  <div class="setting-name">Профиль перехвата WinDivert</div>
+                  <div class="setting-hint">Штатные фильтры из официального bundle</div>
+                </div>
+              </div>
+              <div class="segment-control" role="radiogroup" aria-label="Профиль перехвата WinDivert">
+                <button type="button" class="segment-btn is-selected" data-driver="balanced" role="radio" aria-checked="true">TCP + QUIC</button>
+                <button type="button" class="segment-btn" data-driver="tcp" role="radio" aria-checked="false">Только TCP</button>
+                <button type="button" class="segment-btn" data-driver="extended" role="radio" aria-checked="false">Полный</button>
+              </div>
+
+              <button type="button" class="setting-row setting-row-top-border" data-setting="game_filter" role="switch" aria-checked="false">
+                <div class="setting-copy">
+                  <div class="setting-name">Фильтр Discord / STUN / WireGuard</div>
+                  <div class="setting-hint">Штатные windivert_part для голосовых и UDP-протоколов</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+
+              <button type="button" class="setting-row" data-setting="use_youtube_hostlist" role="switch" aria-checked="true">
+                <div class="setting-copy">
+                  <div class="setting-name">Отдельный профиль YouTube</div>
+                  <div class="setting-hint">Использовать штатный files\list-youtube.txt</div>
+                </div>
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inline-actions">
+            <button type="button" class="btn-secondary" id="btnVerifyIntegrity">
+              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <path d="M9 2.6 14.4 4.8v4.1c0 3.3-2.3 5.6-5.4 6.6-3.1-1-5.4-3.3-5.4-6.6V4.8L9 2.6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+                <path d="m6.6 9.1 1.7 1.7 3.2-3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Проверить файлы</span>
+            </button>
+            <button type="button" class="btn-secondary" id="btnResetSettings">
+              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <path d="M4.5 5.2h9M7.2 5.2V4a1 1 0 0 1 1-1h1.6a1 1 0 0 1 1 1v1.2M6 5.2l.5 8.5a1.2 1.2 0 0 0 1.2 1.1h2.6a1.2 1.2 0 0 0 1.2-1.1l.5-8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Сбросить</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- LOGS VIEW -->
+        <section class="view logs-view" id="view-logs" role="tabpanel" aria-labelledby="tab-logs">
+          <div class="view-head view-head-compact">
+            <div>
+              <div class="view-title">Журнал</div>
+              <div class="view-subtitle">События процесса winws2 и клиента Nox</div>
+            </div>
+          </div>
+
+          <div class="logs-toolbar">
+            <div class="filter-pills" role="tablist" aria-label="Фильтр журнала">
+              <button type="button" class="filter-pill is-selected" data-log-filter="all">Все</button>
+              <button type="button" class="filter-pill" data-log-filter="core">winws2</button>
+              <button type="button" class="filter-pill" data-log-filter="sys">Клиент</button>
+            </div>
+            <div class="log-icon-actions">
+              <button type="button" class="icon-btn" id="btnCopyLogs" title="Скопировать журнал" aria-label="Скопировать журнал">
+                <svg viewBox="0 0 16 16" fill="none">
+                  <rect x="5.4" y="5.4" width="7.6" height="8.2" rx="1.6" stroke="currentColor" stroke-width="1.35"/>
+                  <path d="M10.6 5.4V4a1.6 1.6 0 0 0-1.6-1.6H4.6A1.6 1.6 0 0 0 3 4v6.2a1.6 1.6 0 0 0 1.6 1.6h.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="btnClearLogs" title="Очистить журнал" aria-label="Очистить журнал">
+                <svg viewBox="0 0 16 16" fill="none">
+                  <path d="M3.4 4.5h9.2M6.2 4.5V3.4a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.1M4.8 4.5l.5 8.1a1 1 0 0 0 1 .9h3.4a1 1 0 0 0 1-.9l.5-8.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="log-console" id="logConsole" aria-live="polite"></div>
+
+          <div class="logs-footer">
+            <span class="logs-hint" id="logCountLabel">Записей: 0</span>
+            <span class="logs-hint" id="logIntegrityBadge">SHA-256: проверка…</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- Bottom Navigation & Engine Status -->
+      <footer class="bottom-nav">
+        <nav class="nav-bar" id="navBar" data-tab="home" role="tablist" aria-label="Разделы приложения">
+          <div class="nav-indicator" id="navIndicator" aria-hidden="true"></div>
+          <button type="button" class="nav-btn is-active" id="tab-home" data-view="home" role="tab" aria-selected="true" aria-controls="view-home">
+            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <circle cx="9" cy="9" r="6.3" stroke="currentColor" stroke-width="1.45"/>
+              <path d="M9 5.3v3.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+            </svg>
+            <span>Главная</span>
+          </button>
+          <button type="button" class="nav-btn" id="tab-settings" data-view="settings" role="tab" aria-selected="false" aria-controls="view-settings">
+            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M3.5 5.6h7m3.2 0h.8M10.5 5.6a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 0 0-3.2 0ZM3.5 12.4h1.2m3.2 0h6.6M4.7 12.4a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 0 0-3.2 0Z" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+            </svg>
+            <span>Настройки</span>
+          </button>
+          <button type="button" class="nav-btn" id="tab-logs" data-view="logs" role="tab" aria-selected="false" aria-controls="view-logs">
+            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M4.2 5.2h9.6M4.2 9h7.2M4.2 12.8h5.2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+            </svg>
+            <span>Журнал</span>
+            <span class="nav-badge-dot" id="logUnreadDot" aria-hidden="true"></span>
+          </button>
+        </nav>
+
+        <div class="window-statusbar">
+          <span class="engine-chip">
+            <span class="engine-dot" aria-hidden="true"></span>
+            <span id="engineStatusText">winws2 · ожидание</span>
+          </span>
+          <span id="footerBundleLabel">zapret2 · bol-van</span>
+        </div>
+      </footer>
+
+      <!-- ALT Strategy Drawer -->
+      <div class="drawer-backdrop" id="drawerBackdrop"></div>
+      <div class="drawer" id="strategyDrawer" role="dialog" aria-modal="true" aria-label="Выбор стратегии ALT">
+        <div class="drawer-handle" aria-hidden="true"></div>
+        <div class="drawer-head">
+          <div class="drawer-title">Стратегия ALT</div>
+          <div class="drawer-actions">
+            <button type="button" class="win-btn" id="closeStrategyDrawer" aria-label="Закрыть выбор стратегии">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="M4.2 4.2l7.6 7.6m0-7.6-7.6 7.6" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="drawer-list" id="strategyList"></div>
+      </div>
+
+      <!-- Explicit Autostart Consent Modal -->
+      <div class="modal-backdrop" id="autostartModalBackdrop">
+        <div class="modal-card" id="autostartModal" role="dialog" aria-modal="true" aria-labelledby="autostartModalTitle">
+          <div class="modal-title" id="autostartModalTitle">Включить автозагрузку свёрнутой?</div>
+          <p class="modal-text">
+            Nox создаст задачу <strong>NoxAutostart</strong> в Планировщике заданий Windows для запуска при входе в систему с правами администратора и флагом <code>--minimized</code> (свёрнуто в трей).
+          </p>
+          <p class="modal-note">
+            Вы сможете отключить её в любой момент в настройках; задача также удаляется при удалении Nox.
+          </p>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" id="btnCancelAutostart">Отмена</button>
+            <button type="button" class="btn-primary" id="btnConfirmAutostart">Подтвердить</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toast Notifications -->
+      <div class="toast-host" id="toastHost" aria-live="polite"></div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

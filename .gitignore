@@ -1,0 +1,20 @@
+# Rust / Tauri build outputs
+/src-tauri/target/
+/src-tauri/gen/
+
+# Детерминированно генерируемые при сборке иконки и SHA-256 манифест
+/src-tauri/icons/*.ico
+/src-tauri/icons/*.png
+/src-tauri/embedded_manifest.json
+
+# Временные файлы скачанного upstream bundle и собранный установщик
+/stage/
+/dist/
+
+# Логи и системные/IDE файлы
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
