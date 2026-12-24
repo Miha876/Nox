@@ -228,18 +228,64 @@ begin
   end;
 end;
 
+function IsNoxWinDivertDriver(const AppDir: string): Boolean;
+var
+  ImagePath, CleanPath, ExpectedPath: string;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Services\WinDivert', 'ImagePath', ImagePath) then
+    Exit;
+
+  CleanPath := RemoveQuotes(Trim(ImagePath));
+  if Copy(CleanPath, 1, 4) = '\??\' then
+    Delete(CleanPath, 1, 4);
+  CleanPath := RemoveQuotes(Trim(CleanPath));
+  if CleanPath = '' then Exit;
+
+  ExpectedPath := Lowercase(ExpandFileName(AddBackslash(AppDir) + 'engine\WinDivert64.sys'));
+  Result := Lowercase(ExpandFileName(CleanPath)) = ExpectedPath;
+end;
+
+procedure StopNoxWinDivertDriver(const AppDir: string);
+var
+  Code: Integer;
+begin
+  if not IsNoxWinDivertDriver(AppDir) then Exit;
+  Code := 0;
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop WinDivert', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 function StopAndEnsureNoxNotBusy(const AppDir: string; IsUninstall: Boolean): Boolean;
 var
   SilentMode: Boolean;
-  BusyPath: string;
+  BusyPath, WarnText: string;
   Attempt: Integer;
 begin
   Result := True;
+  if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
+
   if IsUninstall then SilentMode := UninstallSilent else SilentMode := WizardSilent;
+  if not SilentMode then begin
+    if IsUninstall then
+      WarnText := 'Nox или его фоновый драйвер (WinDivert) сейчас активны.' + #13#10 + #13#10 +
+        'Деинсталлятор автоматически закроет запущенный Nox и остановит фоновый драйвер перед удалением.' + #13#10 + #13#10 +
+        'Продолжить?'
+    else
+      WarnText := 'Nox или его фоновый драйвер (WinDivert) сейчас активны.' + #13#10 + #13#10 +
+        'Установщик автоматически закроет запущенный Nox и остановит фоновый драйвер для обновления файлов. Ваши настройки сохранятся.' + #13#10 + #13#10 +
+        'Продолжить?';
+
+    if MsgBox(WarnText, mbInformation, MB_OKCANCEL) = IDCANCEL then begin
+      Result := False;
+      Exit;
+    end;
+  end;
 
   while IsAppFilesBusy(AppDir, BusyPath) do begin
     StopProcessByExactPath(AddBackslash(AppDir) + '{#MyAppExeName}');
     StopProcessByExactPath(AddBackslash(AppDir) + 'engine\winws2.exe');
+    Sleep(150);
+    StopNoxWinDivertDriver(AppDir);
 
     for Attempt := 1 to 25 do begin
       if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
@@ -249,8 +295,8 @@ begin
     if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
     if SilentMode then begin Result := False; Exit; end;
 
-    if MsgBox('Файл ' + BusyPath + ' всё ещё занят процессом Nox.' + #13#10 + #13#10 +
-      'Закройте Nox через системный трей (пункт «Выход») и нажмите «Повтор».',
+    if MsgBox('Файл ' + BusyPath + ' всё ещё занят.' + #13#10 + #13#10 +
+      'Не удалось автоматически освободить файл. Закройте Nox или сторонние копии winws2 / zapret и нажмите «Повтор».',
       mbConfirmation, MB_RETRYCANCEL) = IDCANCEL then begin
       Result := False;
       Exit;
@@ -340,10 +386,15 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  CleanupExe, SchtasksExe: string;
+  CleanupExe, SchtasksExe, AppDir: string;
   Code: Integer;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  AppDir := ExpandConstant('{app}');
+  if IsNoxWinDivertDriver(AppDir) then begin
+    Code := 0;
+    Exec(ExpandConstant('{sys}\sc.exe'), 'delete WinDivert', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
   CleanupExe := ExpandConstant('{app}\nox-cleanup.exe');
   Code := -1;
   if (not Exec(CleanupExe, '', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
