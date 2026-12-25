@@ -63,7 +63,7 @@ rustc --edition 2021 installer/cleanup.rs -O -o src-tauri/target/release/nox-cle
 ## Contributors
 
 - **[Miha876](https://github.com/Miha876)** — автор проекта, идея и тестирование
-- **ChatGPT (Codex)** — координация разработки, проверка изменений, сборка и оформление релиза
+- **[Codex](https://github.com/codex)** (OpenAI) — координация разработки, проверка изменений, сборка и оформление релизов
 - **Gemini** — реализация интерфейса и кода клиента
 
 Благодарности: **[bol-van](https://github.com/bol-van)** (`zapret2` и `zapret-win-bundle`) и **[Flowseal](https://github.com/Flowseal)** (`zapret-discord-youtube`).
