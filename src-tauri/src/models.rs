@@ -333,6 +333,12 @@ pub struct UpdateInfo {
     pub release_name: Option<String>,
     pub published_at: Option<String>,
     pub release_url: String,
+    #[serde(default)]
+    pub installer_url: Option<String>,
+    #[serde(default)]
+    pub sha256sums_url: Option<String>,
+    #[serde(default)]
+    pub installer_filename: Option<String>,
 }
 
 /// Состояние видимости и фокуса главного окна для надёжного показа стартовой заставки.

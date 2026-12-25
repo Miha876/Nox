@@ -2290,7 +2290,52 @@ impl AppState {
                 ),
             );
             let _ = app.emit("nox://update-available", &info);
+            // Показываем окно, если Nox был свёрнут в трей, чтобы пользователь увидел обновление
+            tray::show_main_window(app);
         }
+    }
+
+    /// Скачивает официальный установщик найденного обновления, проверяет SHA-256 и запускает его.
+    pub fn install_available_update(&self, app: &AppHandle) -> Result<(), String> {
+        let info = self
+            .available_update()
+            .ok_or_else(|| "Информация о новом релизе не найдена".to_string())?;
+
+        self.push_log(
+            app,
+            "sys",
+            "sys",
+            "обновление",
+            format!(
+                "Скачивание Nox v{} и проверка SHA-256…",
+                info.latest_version
+            ),
+        );
+
+        let installer_path = match updater::download_and_launch_installer(&info) {
+            Ok(p) => p,
+            Err(err) => {
+                self.push_log(app, "sys", "err", "обновление", err.clone());
+                return Err(err);
+            }
+        };
+
+        self.push_log(
+            app,
+            "sys",
+            "ok",
+            "обновление",
+            format!(
+                "SHA-256 подтверждён, запущен {} — закрываем Nox для обновления",
+                installer_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("установщик")
+            ),
+        );
+
+        self.shutdown_sync();
+        Ok(())
     }
 }
 

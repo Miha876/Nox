@@ -243,6 +243,24 @@ fn open_release_page(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
 }
 
 #[tauri::command]
+async fn install_available_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || st.install_available_update(&app_for_task))
+        .await
+        .map_err(|e| format!("Внутренняя ошибка обновления: {e}"))??;
+
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
 fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) {
     tray::hide_main_window(&app);
     state.push_log(&app, "sys", "sys", "трей", "Окно свёрнуто в область уведомлений");
@@ -328,6 +346,7 @@ fn main() {
             get_last_benchmark_report,
             get_available_update,
             open_release_page,
+            install_available_update,
             hide_to_tray,
             quit_app,
         ])

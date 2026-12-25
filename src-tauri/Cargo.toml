@@ -1,6 +1,6 @@
 [package]
 name = "nox"
-version = "0.2.4"
+version = "0.2.5"
 description = "Локальная графическая оболочка управления winws2 (zapret2 bol-van) для Windows 10/11 x64"
 authors = ["Miha876"]
 license = "MIT"

@@ -6,7 +6,7 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
-  const DEFAULT_APP_VERSION = "0.2.4";
+  const DEFAULT_APP_VERSION = "0.2.5";
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
@@ -129,6 +129,8 @@
     updateCurrentVer: document.getElementById("updateCurrentVer"),
     updateLatestVer: document.getElementById("updateLatestVer"),
     updateReleaseMeta: document.getElementById("updateReleaseMeta"),
+    updateModalNote: document.getElementById("updateModalNote"),
+    btnUpdateInstall: document.getElementById("btnUpdateInstall"),
     btnUpdateLater: document.getElementById("btnUpdateLater"),
     btnUpdateOpen: document.getElementById("btnUpdateOpen"),
     toastHost: document.getElementById("toastHost")
@@ -144,6 +146,7 @@
       const r1 = isMajor ? 97 : 99;
       const r2 = 103.5;
       const line = document.createElementNS(svgNS, "line");
+      line.setAttribute("class", isMajor ? "dial-tick is-major" : "dial-tick");
       line.setAttribute("x1", (cx + Math.cos(angle) * r1).toFixed(2));
       line.setAttribute("y1", (cy + Math.sin(angle) * r1).toFixed(2));
       line.setAttribute("x2", (cx + Math.cos(angle) * r2).toFixed(2));
@@ -1460,19 +1463,66 @@
 
     toggleAboutPopover(false);
     const info = state.pendingUpdate;
+    const canAutoInstall = Boolean(info.installer_url && info.sha256sums_url);
     els.updateCurrentVer.textContent = `v${info.current_version}`;
     els.updateLatestVer.textContent = `v${info.latest_version}`;
     els.updateReleaseMeta.textContent = info.release_name
       ? `Доступен стабильный релиз: ${info.release_name}.`
       : `Доступен новый стабильный релиз Nox v${info.latest_version} на GitHub.`;
+    if (els.btnUpdateInstall) {
+      els.btnUpdateInstall.hidden = !canAutoInstall;
+      els.btnUpdateInstall.disabled = false;
+      els.btnUpdateInstall.textContent = "Обновить сейчас";
+    }
+    if (els.updateModalNote) {
+      els.updateModalNote.textContent = canAutoInstall
+        ? "Nox скачает официальный установщик с GitHub, сверит контрольную сумму SHA-256 и запустит обновление с сохранением настроек."
+        : "Автоустановка недоступна для этого релиза (не найден SHA256SUMS.txt). Нажмите «Открыть GitHub», чтобы скачать обновление вручную.";
+    }
+    if (els.btnUpdateOpen) {
+      els.btnUpdateOpen.disabled = false;
+      els.btnUpdateOpen.classList.toggle("btn-primary", !canAutoInstall);
+      els.btnUpdateOpen.classList.toggle("btn-secondary", canAutoInstall);
+    }
+    if (els.btnUpdateLater) {
+      els.btnUpdateLater.disabled = false;
+    }
     els.updateModalBackdrop.classList.add("is-open");
   }
 
   function closeUpdateModal(dismiss) {
+    if (state.updateInstalling) return;
     if (dismiss && isUpdateModalOpen()) {
       state.updateDismissed = true;
     }
     els.updateModalBackdrop.classList.remove("is-open");
+  }
+
+  async function handleInstallUpdate() {
+    if (state.updateInstalling) return;
+    state.updateInstalling = true;
+    if (els.btnUpdateInstall) {
+      els.btnUpdateInstall.disabled = true;
+      els.btnUpdateInstall.textContent = "Скачивание и проверка…";
+    }
+    if (els.btnUpdateOpen) els.btnUpdateOpen.disabled = true;
+    if (els.btnUpdateLater) els.btnUpdateLater.disabled = true;
+
+    try {
+      await callBackend("install_available_update");
+      if (els.btnUpdateInstall) {
+        els.btnUpdateInstall.textContent = "Запуск установщика…";
+      }
+    } catch (err) {
+      state.updateInstalling = false;
+      if (els.btnUpdateInstall) {
+        els.btnUpdateInstall.disabled = false;
+        els.btnUpdateInstall.textContent = "Обновить сейчас";
+      }
+      if (els.btnUpdateOpen) els.btnUpdateOpen.disabled = false;
+      if (els.btnUpdateLater) els.btnUpdateLater.disabled = false;
+      showToast("Не удалось обновить Nox", String(err), true);
+    }
   }
 
   async function handleOpenReleasePage() {
@@ -1714,6 +1764,9 @@
     });
   }
 
+  if (els.btnUpdateInstall) {
+    els.btnUpdateInstall.addEventListener("click", handleInstallUpdate);
+  }
   els.btnUpdateLater.addEventListener("click", () => closeUpdateModal(true));
   els.btnUpdateOpen.addEventListener("click", handleOpenReleasePage);
   els.updateModalBackdrop.addEventListener("click", (e) => {
