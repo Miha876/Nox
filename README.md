@@ -2,7 +2,7 @@
 
 Клиент [zapret2](https://github.com/bol-van/zapret2) для Windows в оформлении **Crystal Lens**. Сравните шесть стратегий на своём подключении, выберите подходящую и управляйте обходом из трея — без конфликтов с VPN.
 
-[Релизы](https://github.com/Miha876/Nox/releases/latest) · [Первый запуск](#первый-запуск) · [Обсуждение](https://github.com/Miha876/Nox/issues) · [Лицензия](LICENSE)
+[Релизы](https://github.com/Miha876/Nox/releases/latest) · [Первый запуск](#первый-запуск) · [Обновление и удаление](#обновление-и-удаление) · [Обсуждение](https://github.com/Miha876/Nox/issues) · [Лицензия](LICENSE)
 
 ![Интерфейс Nox](docs/cover.png)
 
