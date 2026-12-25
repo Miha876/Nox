@@ -1,8 +1,8 @@
-﻿; Установщик Nox v0.2.2 (Inno Setup 6, Windows 10/11 x64)
+﻿; Установщик Nox v0.2.4 (Inno Setup 6, Windows 10/11 x64)
 ; Рекомендуется сохранять в UTF-8 с BOM при сборке на системах с не-кириллической кодовой страницей.
 
 #define MyAppName "Nox"
-#define MyAppVersion "0.2.3"
+#define MyAppVersion "0.2.4"
 #define MyAppPublisher "Miha876"
 #define MyAppURL "https://github.com/Miha876/Nox"
 #define MyAppExeName "Nox.exe"

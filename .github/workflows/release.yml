@@ -1,0 +1,182 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Resolve and validate version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tauriVer = (Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          $cargoRaw = Get-Content -Raw "src-tauri/Cargo.toml"
+          $cargoVer = [regex]::Match($cargoRaw, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $issBytes = [System.IO.File]::ReadAllBytes((Resolve-Path "installer/Nox.iss").Path)
+          if ($issBytes.Length -lt 3 -or $issBytes[0] -ne 0xEF -or $issBytes[1] -ne 0xBB -or $issBytes[2] -ne 0xBF) {
+            throw "installer/Nox.iss must start with UTF-8 BOM (EF BB BF)"
+          }
+          $issRaw = Get-Content -Raw "installer/Nox.iss"
+          $issVer = [regex]::Match($issRaw, '(?m)^#define\s+MyAppVersion\s+"([^"]+)"').Groups[1].Value
+          $appJsRaw = Get-Content -Raw "ui/app.js"
+          $appJsVer = [regex]::Match($appJsRaw, 'DEFAULT_APP_VERSION\s*=\s*"([^"]+)"').Groups[1].Value
+
+          if ($cargoVer -ne $tauriVer -or $issVer -ne $tauriVer -or $appJsVer -ne $tauriVer) {
+            throw "Version mismatch: tauri=$tauriVer cargo=$cargoVer iss=$issVer app.js=$appJsVer"
+          }
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tagVer = $env:GITHUB_REF.Substring("refs/tags/v".Length)
+            if ($tagVer -ne $tauriVer) {
+              throw "Tag version v$tagVer does not match app version $tauriVer"
+            }
+          }
+          "APP_VERSION=$tauriVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Validated release version: $tauriVer"
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run installer cleanup tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $testExe = Join-Path $env:RUNNER_TEMP "nox-cleanup-test.exe"
+          rustc --edition 2021 --test installer/cleanup.rs -o $testExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $testExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check UI JavaScript syntax
+        run: node --check ui/app.js
+
+      - name: Fetch pinned zapret-win-bundle and generate SHA-256 manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & ./scripts/fetch-bundle.ps1
+
+      - name: Build Nox release binary
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release
+
+      - name: Build installer cleanup helper
+        run: rustc --edition 2021 installer/cleanup.rs -O -o src-tauri/target/release/nox-cleanup.exe
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup 6 not found, installing via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe (Inno Setup 6) not found"
+          }
+          & $iscc "installer\Nox.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installer = "dist/Nox-Setup-$env:APP_VERSION-x64.exe"
+          if (-not (Test-Path -LiteralPath $installer)) {
+            throw "Expected installer missing: $installer"
+          }
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToUpperInvariant()
+          $sumsContent = "$hash  Nox-Setup-$env:APP_VERSION-x64.exe`n"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/SHA256SUMS.txt"), $sumsContent, $utf8NoBom)
+          "INSTALLER_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Installer built: $installer (SHA-256: $hash)"
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "v$env:APP_VERSION"
+          $installer = "dist/Nox-Setup-$env:APP_VERSION-x64.exe"
+          $sums = "dist/SHA256SUMS.txt"
+
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          $notes = @'
+          ## Nox __TAG__
+
+          Официальная сборка GitHub Actions (`windows-latest`) с проверкой тестов, файлом контрольных сумм `SHA256SUMS.txt` и аттестацией происхождения сборки (Build Provenance Attestation).
+
+          ### Что нового в __TAG__
+          - Бенчмарк `ALT` теперь передаёт `--ipset-exclude` и учитывает активный VPN, чтобы не конфликтовать с подключённым туннелем.
+          - Ошибка привязки дочернего `winws2.exe` к Windows Job Object больше не игнорируется: процесс завершается, чтобы не оставаться сиротой.
+          - Строгий встроенный манифест целостности `embedded_manifest.json` в релизной сборке (откат на внешний JSON разрешён только в debug/test).
+          - Проверка живучести `winws2.exe` после замера в автоподборе `ALT`, чтобы упавший процесс не засчитывался как рабочая стратегия.
+          - Подтверждённая остановка дочернего `winws2.exe` с таймаутом и явной ошибкой вместо скрытия сбоев.
+          - Умная автопрокрутка журнала и инкрементальное добавление новых строк, динамическая версия в UAC-манифесте.
+
+          ### Контрольная сумма SHA-256
+          ```
+          __SHA256__  Nox-Setup-__VER__-x64.exe
+          ```
+
+          ### Contributors
+          - **[Miha876](https://github.com/Miha876)** — автор проекта, идея и тестирование
+          - **ChatGPT (Codex)** — координация разработки, проверка изменений, сборка и оформление релиза
+          - **Gemini** — реализация интерфейса и кода клиента
+
+          > Установщик пока не подписан Authenticode; подлинность сборки подтверждается GitHub Build Provenance Attestation (`gh attestation verify`).
+          '@
+          $notes = $notes.Replace('__TAG__', $tag).Replace('__SHA256__', $env:INSTALLER_SHA256).Replace('__VER__', $env:APP_VERSION)
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($notesPath, $notes, $utf8NoBom)
+
+          $exists = $true
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+
+          if ($exists) {
+            gh release upload $tag $installer $sums --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $installer $sums `
+              --title "Nox $tag" `
+              --notes-file $notesPath `
+              --target $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/Nox-Setup-*-x64.exe
+            dist/SHA256SUMS.txt

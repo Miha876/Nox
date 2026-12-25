@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 #[path = "src/icon_gen.rs"]
 mod icon_gen;
 
-const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+fn build_uac_manifest(pkg_version: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
-    version="0.2.2.0"
+    version="{pkg_version}.0"
     processorArchitecture="amd64"
     name="io.github.miha876.nox"
     type="win32"
@@ -34,7 +36,7 @@ const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
   </trustInfo>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}" />
     </application>
   </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -44,7 +46,9 @@ const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
     </windowsSettings>
   </application>
 </assembly>
-"#;
+"#
+    )
+}
 
 fn ensure_file_bytes(path: &Path, bytes: &[u8]) {
     if fs::read(path).ok().as_deref() == Some(bytes) {
@@ -73,10 +77,22 @@ fn prepare_embedded_manifest(manifest_dir: &Path) {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
     let dst = out_dir.join("embedded_manifest.json");
+    let is_release = env::var("PROFILE").as_deref() == Ok("release");
 
     if src_manifest.is_file() {
-        let content = fs::read_to_string(&src_manifest).expect("failed to read embedded_manifest.json");
+        let content =
+            fs::read_to_string(&src_manifest).expect("failed to read embedded_manifest.json");
+        let trimmed = content.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed != "null"
+            && trimmed.contains("\"bundle_commit\"")
+            && trimmed.contains("\"files\"");
+        if is_release && !valid {
+            panic!("Release build requires a valid src-tauri/embedded_manifest.json containing bundle_commit and files.");
+        }
         fs::write(&dst, content).expect("failed to copy embedded_manifest.json into OUT_DIR");
+    } else if is_release {
+        panic!("Release build requires src-tauri/embedded_manifest.json. Run scripts/fetch-bundle.ps1 first.");
     } else {
         fs::write(&dst, "null").expect("failed to write placeholder embedded_manifest.json");
     }
@@ -86,6 +102,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/icon_gen.rs");
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rerun-if-env-changed=NOX_EMBED_UAC_MANIFEST");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"));
     generate_app_icons(&manifest_dir);
@@ -96,7 +113,9 @@ fn main() {
 
     let mut attrs = tauri_build::Attributes::new();
     if embed_uac {
-        let windows = tauri_build::WindowsAttributes::new().app_manifest(UAC_MANIFEST);
+        let pkg_version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION missing");
+        let uac_manifest = build_uac_manifest(&pkg_version);
+        let windows = tauri_build::WindowsAttributes::new().app_manifest(uac_manifest);
         attrs = attrs.windows_attributes(windows);
     }
 

@@ -18,10 +18,7 @@ use crate::models::{
     BenchmarkProgress, BenchmarkReport, DriverMode, EngineStatus, IntegrityReport, LogEntry,
     Settings, StateSnapshot, StrategyId, StrategyTestResult, UpdateInfo,
 };
-use crate::strategies::{
-    all_strategies, build_winws2_args, build_winws2_args_with_exclude, clean_win_path,
-    BUNDLE_COMMIT,
-};
+use crate::strategies::{all_strategies, build_winws2_args_with_exclude, clean_win_path, BUNDLE_COMMIT};
 use crate::tray;
 use crate::updater;
 use crate::vpn;
@@ -53,10 +50,10 @@ impl Drop for JobHandle {
 struct JobHandle;
 
 #[cfg(windows)]
-fn attach_child_to_job(child: &Child) -> Option<JobHandle> {
+fn attach_child_to_job(child: &Child) -> Result<JobHandle, String> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -66,7 +63,8 @@ fn attach_child_to_job(child: &Child) -> Option<JobHandle> {
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
-            return None;
+            let err = GetLastError();
+            return Err(format!("CreateJobObjectW не удался (код {err})"));
         }
 
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
@@ -79,23 +77,57 @@ fn attach_child_to_job(child: &Child) -> Option<JobHandle> {
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         );
         if ok == 0 {
+            let err = GetLastError();
             CloseHandle(job);
-            return None;
+            return Err(format!("SetInformationJobObject не удался (код {err})"));
         }
 
         let assigned = AssignProcessToJobObject(job, child.as_raw_handle());
         if assigned == 0 {
+            let err = GetLastError();
             CloseHandle(job);
-            return None;
+            return Err(format!("AssignProcessToJobObject не удался (код {err})"));
         }
 
-        Some(JobHandle(job))
+        Ok(JobHandle(job))
     }
 }
 
 #[cfg(not(windows))]
-fn attach_child_to_job(_child: &Child) -> Option<JobHandle> {
-    None
+fn attach_child_to_job(_child: &Child) -> Result<JobHandle, String> {
+    Ok(JobHandle)
+}
+
+fn terminate_child_with_timeout(child: &mut Child, timeout: Duration) -> Result<(), String> {
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(e) => return Err(format!("Не удалось проверить состояние процесса: {e}")),
+    }
+
+    let kill_res = child.kill();
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    return Err(match kill_res {
+                        Err(e) => format!(
+                            "Не удалось остановить winws2 ({e}) и процесс не завершился за {} мс",
+                            timeout.as_millis()
+                        ),
+                        Ok(()) => format!(
+                            "Процесс winws2 не завершился в течение {} мс",
+                            timeout.as_millis()
+                        ),
+                    });
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("Ошибка ожидания завершения процесса: {e}")),
+        }
+    }
 }
 
 /// Проверяет, запущен ли текущий процесс Nox с повышенными правами (UAC / Администратор).
@@ -680,7 +712,7 @@ impl AppState {
     fn start_engine_inner(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
         // Если уже работает наш процесс — предварительно остановим его чисто
         if self.has_running_process() {
-            let _ = self.stop_engine_inner(app);
+            self.stop_engine_inner(app)?;
         }
 
         let (engine_dir, settings, is_elevated, generation) = {
@@ -794,7 +826,23 @@ impl AppState {
         };
 
         let pid = child.id();
-        let job = attach_child_to_job(&child);
+        let job = match attach_child_to_job(&child) {
+            Ok(j) => Some(j),
+            Err(job_err) => {
+                let kill_note = match terminate_child_with_timeout(&mut child, Duration::from_secs(2))
+                {
+                    Ok(()) => String::new(),
+                    Err(k_err) => format!("; завершение дочернего процесса: {k_err}"),
+                };
+                return self.fail_start(
+                    app,
+                    format!(
+                        "Не удалось привязать winws2 к Windows Job Object: {job_err}{kill_note}"
+                    ),
+                    None,
+                );
+            }
+        };
         let stopping = Arc::new(AtomicBool::new(false));
         let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -1004,32 +1052,47 @@ impl AppState {
     }
 
     fn stop_engine_inner(&self, app: &AppHandle) -> Result<StateSnapshot, String> {
-        let stopped_pid = self.stop_child_only();
+        match self.stop_child_only() {
+            Ok(stopped_pid) => {
+                {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.generation += 1;
+                    st.status = EngineStatus::Idle;
+                    st.pid = None;
+                    st.started_at_ms = None;
+                    st.last_error = None;
+                    st.last_exit_code = None;
+                    st.desired_active = false;
+                    st.active_vpn_name = None;
+                }
 
-        {
-            let mut st = self.inner.lock().expect("runtime lock poisoned");
-            st.generation += 1;
-            st.status = EngineStatus::Idle;
-            st.pid = None;
-            st.started_at_ms = None;
-            st.last_error = None;
-            st.last_exit_code = None;
-            st.desired_active = false;
-            st.active_vpn_name = None;
+                if let Some(pid) = stopped_pid {
+                    self.push_log(
+                        app,
+                        "core",
+                        "warn",
+                        "стоп",
+                        format!("Процесс winws2 (PID {pid}) остановлен"),
+                    );
+                }
+
+                self.emit_state(app);
+                Ok(self.snapshot())
+            }
+            Err(err) => {
+                {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.generation += 1;
+                    st.status = EngineStatus::Error;
+                    st.last_error = Some(err.clone());
+                    st.desired_active = false;
+                    st.active_vpn_name = None;
+                }
+                self.push_log(app, "core", "err", "стоп", err.clone());
+                self.emit_state(app);
+                Err(err)
+            }
         }
-
-        if let Some(pid) = stopped_pid {
-            self.push_log(
-                app,
-                "core",
-                "warn",
-                "стоп",
-                format!("Процесс winws2 (PID {pid}) остановлен"),
-            );
-        }
-
-        self.emit_state(app);
-        Ok(self.snapshot())
     }
 
     /// Фоновый наблюдатель активных VPN-туннелей/прокси: тихо ставит Nox на паузу,
@@ -1065,7 +1128,21 @@ impl AppState {
             let active_vpn = vpn::detect_active_vpn(ignore_wg);
             match (status, active_vpn) {
                 (EngineStatus::Active, Some(vpn_name)) => {
-                    let _ = state.stop_child_only();
+                    if let Err(stop_err) = state.stop_child_only() {
+                        {
+                            let mut st = state
+                                .inner
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            st.generation += 1;
+                            st.status = EngineStatus::Error;
+                            st.last_error = Some(stop_err.clone());
+                            st.desired_active = false;
+                        }
+                        state.push_log(&app, "core", "err", "VPN", stop_err);
+                        state.emit_state(&app);
+                        continue;
+                    }
                     {
                         let mut st = state
                             .inner
@@ -1118,21 +1195,49 @@ impl AppState {
         let _ = self.stop_child_only();
     }
 
-    fn stop_child_only(&self) -> Option<u32> {
+    fn stop_child_only(&self) -> Result<Option<u32>, String> {
         let taken = {
             let mut slot = self.process.lock().expect("process lock poisoned");
             slot.take()
         };
 
-        if let Some(mut proc_owned) = taken {
-            proc_owned.stopping.store(true, Ordering::SeqCst);
-            let pid = proc_owned.pid;
-            let _ = proc_owned.child.kill();
-            let _ = proc_owned.child.wait();
-            // Drop `proc_owned` также закрывает Windows Job Object
-            Some(pid)
+        if let Some(OwnedProcess {
+            mut child,
+            pid,
+            stopping,
+            _job,
+            ..
+        }) = taken
+        {
+            stopping.store(true, Ordering::SeqCst);
+            // Закрываем Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), затем проверяем выход
+            drop(_job);
+            match terminate_child_with_timeout(&mut child, Duration::from_secs(3)) {
+                Ok(()) => Ok(Some(pid)),
+                Err(e) => Err(format!("Процесс winws2 (PID {pid}) не удалось остановить: {e}")),
+            }
         } else {
-            None
+            Ok(None)
+        }
+    }
+
+    fn check_benchmark_child_exited(&self, expected_generation: u64) -> Option<Option<i32>> {
+        let mut slot = self.process.lock().expect("process lock poisoned");
+        match slot.as_mut() {
+            Some(proc_ref) if proc_ref.generation == expected_generation => {
+                match proc_ref.child.try_wait() {
+                    Ok(Some(status)) => {
+                        *slot = None;
+                        Some(status.code())
+                    }
+                    Ok(None) => None,
+                    Err(_) => {
+                        *slot = None;
+                        Some(None)
+                    }
+                }
+            }
+            _ => Some(None),
         }
     }
 
@@ -1320,7 +1425,18 @@ impl AppState {
             }
             if desired_active && value && status == EngineStatus::Active {
                 if let Some(vpn_name) = vpn::detect_active_vpn(ignore_wg) {
-                    let _ = self.stop_child_only();
+                    if let Err(stop_err) = self.stop_child_only() {
+                        {
+                            let mut st = self.inner.lock().expect("runtime lock poisoned");
+                            st.generation += 1;
+                            st.status = EngineStatus::Error;
+                            st.last_error = Some(stop_err.clone());
+                            st.desired_active = false;
+                        }
+                        self.push_log(app, "core", "err", "VPN", stop_err.clone());
+                        self.emit_state(app);
+                        return Err(stop_err);
+                    }
                     {
                         let mut st = self.inner.lock().expect("runtime lock poisoned");
                         st.generation += 1;
@@ -1528,7 +1644,17 @@ impl AppState {
             self.benchmark_cancel.store(false, Ordering::SeqCst);
             drop(st);
 
-            let _ = self.stop_child_only();
+            if let Err(stop_err) = self.stop_child_only() {
+                {
+                    let mut st = self.inner.lock().expect("runtime lock poisoned");
+                    st.benchmark_running = false;
+                    st.status = EngineStatus::Error;
+                    st.last_error = Some(stop_err.clone());
+                }
+                self.push_log(app, "core", "err", "тест ALT", stop_err.clone());
+                self.emit_state(app);
+                return Err(stop_err);
+            }
             (
                 effective_first_run,
                 prev_strategy,
@@ -1606,8 +1732,26 @@ impl AppState {
                 fatal_error = Some(format!(
                     "Тест заблокирован проверкой целостности: {detail}"
                 ));
+            } else if base_settings.auto_pause_on_vpn {
+                if let Some(vpn_name) = vpn::detect_active_vpn(base_settings.game_filter) {
+                    fatal_error = Some(format!(
+                        "Активен {vpn_name}. Отключите VPN на время подбора стратегии ALT, чтобы получить точный результат и избежать конфликта."
+                    ));
+                }
             }
         }
+
+        let ipset_exclude = if fatal_error.is_none() {
+            match config::ensure_vpn_exclude_ipset() {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    self.push_log(app, "sys", "warn", "VPN", e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         if fatal_error.is_none() {
             for (idx, strat) in strategies.iter().enumerate() {
@@ -1636,8 +1780,12 @@ impl AppState {
                 let mut test_settings = base_settings.clone();
                 test_settings.strategy_id = strat.id;
 
-                match self.spawn_benchmark_winws2(&engine_dir, &test_settings) {
-                    Ok(pid) => {
+                match self.spawn_benchmark_winws2(
+                    &engine_dir,
+                    &test_settings,
+                    ipset_exclude.as_deref(),
+                ) {
+                    Ok((pid, bench_gen, recent_stderr)) => {
                         self.push_log(
                             app,
                             "core",
@@ -1679,42 +1827,85 @@ impl AppState {
                             },
                         );
 
+                        let mid_probe_exit = self.check_benchmark_child_exited(bench_gen);
+
                         // Останавливаем собственный тестовый winws2 перед следующим профилем
-                        let _ = self.stop_child_only();
+                        if let Err(stop_err) = self.stop_child_only() {
+                            self.push_log(app, "core", "warn", "тест ALT", stop_err);
+                        }
 
                         if !self.benchmark_cancel.load(Ordering::SeqCst) {
-                            let ms_text = strat_result
-                                .avg_priority_http_ms
-                                .or(strat_result.avg_http_ms)
-                                .map(|m| format!("{m} мс"))
-                                .unwrap_or_else(|| "—".to_string());
-                            self.push_log(
-                                app,
-                                "sys",
-                                if strat_result.http_ok_total > 0 {
-                                    "ok"
+                            if let Some(code) = mid_probe_exit {
+                                let hint = recent_stderr
+                                    .lock()
+                                    .ok()
+                                    .and_then(|l| l.last().cloned())
+                                    .unwrap_or_default();
+                                let code_str = code
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "неизвестно".to_string());
+                                let err_msg = if hint.is_empty() {
+                                    format!("winws2 завершился во время проверки (код {code_str})")
                                 } else {
-                                    "warn"
-                                },
-                                "тест ALT",
-                                format!(
-                                    "{}: Discord {}/{}, YouTube {}/{}, остальные {}/{}, ping {}/{} ({ms_text})",
-                                    strat.name,
-                                    strat_result.discord_ok,
-                                    strat_result.discord_total,
-                                    strat_result.youtube_ok,
-                                    strat_result.youtube_total,
-                                    strat_result.other_http_ok,
-                                    strat_result.other_http_total,
-                                    strat_result.ping_ok_total,
-                                    strat_result.ping_total,
-                                ),
-                            );
-                            results.push(strat_result);
+                                    format!(
+                                        "winws2 завершился во время проверки (код {code_str}): {hint}"
+                                    )
+                                };
+                                self.push_log(
+                                    app,
+                                    "core",
+                                    "err",
+                                    "тест ALT",
+                                    format!("{}: {err_msg}", strat.name),
+                                );
+                                results.push(benchmark::failed_engine_strategy_result(strat, err_msg));
+                            } else {
+                                let active_vpn = if base_settings.auto_pause_on_vpn {
+                                    vpn::detect_active_vpn(base_settings.game_filter)
+                                } else {
+                                    None
+                                };
+                                if let Some(vpn_name) = active_vpn {
+                                    fatal_error = Some(format!(
+                                        "Во время теста подключился {vpn_name} — подбор стратегии прерван, чтобы не мешать VPN."
+                                    ));
+                                    break;
+                                }
+                                let ms_text = strat_result
+                                    .avg_priority_http_ms
+                                    .or(strat_result.avg_http_ms)
+                                    .map(|m| format!("{m} мс"))
+                                    .unwrap_or_else(|| "—".to_string());
+                                self.push_log(
+                                    app,
+                                    "sys",
+                                    if strat_result.http_ok_total > 0 {
+                                        "ok"
+                                    } else {
+                                        "warn"
+                                    },
+                                    "тест ALT",
+                                    format!(
+                                        "{}: Discord {}/{}, YouTube {}/{}, остальные {}/{}, ping {}/{} ({ms_text})",
+                                        strat.name,
+                                        strat_result.discord_ok,
+                                        strat_result.discord_total,
+                                        strat_result.youtube_ok,
+                                        strat_result.youtube_total,
+                                        strat_result.other_http_ok,
+                                        strat_result.other_http_total,
+                                        strat_result.ping_ok_total,
+                                        strat_result.ping_total,
+                                    ),
+                                );
+                                results.push(strat_result);
+                            }
                         }
                     }
                     Err(err_msg) => {
-                        let _ = self.stop_child_only();
+                        if let Err(stop_err) = self.stop_child_only() {
+                            self.push_log(app, "core", "warn", "тест ALT", stop_err);
+                        }
                         if !self.benchmark_cancel.load(Ordering::SeqCst) {
                             self.push_log(
                                 app,
@@ -1739,7 +1930,9 @@ impl AppState {
         }
 
         // Гарантированно останавливаем собственный тестовый процесс winws2
-        let _ = self.stop_child_only();
+        if let Err(stop_err) = self.stop_child_only() {
+            self.push_log(app, "core", "warn", "тест ALT", stop_err);
+        }
 
         let cancelled = self.benchmark_cancel.load(Ordering::SeqCst);
         let all_tested = fatal_error.is_none() && results.len() == total_strategies;
@@ -1951,11 +2144,12 @@ impl AppState {
         &self,
         engine_dir: &Path,
         test_settings: &Settings,
-    ) -> Result<u32, String> {
-        let _ = self.stop_child_only();
+        ipset_exclude: Option<&Path>,
+    ) -> Result<(u32, u64, Arc<Mutex<Vec<String>>>), String> {
+        self.stop_child_only()?;
 
         let winws2_exe = engine_dir.join("winws2.exe");
-        let args = build_winws2_args(engine_dir, test_settings);
+        let args = build_winws2_args_with_exclude(engine_dir, test_settings, ipset_exclude);
 
         let mut cmd = Command::new(&winws2_exe);
         cmd.current_dir(engine_dir)
@@ -1975,7 +2169,19 @@ impl AppState {
             .map_err(|e| format!("Не удалось запустить winws2.exe: {e}"))?;
 
         let pid = child.id();
-        let job = attach_child_to_job(&child);
+        let job = match attach_child_to_job(&child) {
+            Ok(j) => Some(j),
+            Err(job_err) => {
+                let kill_note = match terminate_child_with_timeout(&mut child, Duration::from_secs(2))
+                {
+                    Ok(()) => String::new(),
+                    Err(k_err) => format!("; завершение дочернего процесса: {k_err}"),
+                };
+                return Err(format!(
+                    "Не удалось привязать winws2 к Windows Job Object: {job_err}{kill_note}"
+                ));
+            }
+        };
         let stopping = Arc::new(AtomicBool::new(false));
         let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -2063,7 +2269,7 @@ impl AppState {
             }
         }
 
-        Ok(pid)
+        Ok((pid, generation, recent_stderr))
     }
 
     /// Фоновая проверка наличия более нового стабильного релиза на GitHub.
@@ -2372,5 +2578,42 @@ mod tests {
         apply_setting_flag(&mut settings, "auto_pause_on_vpn", true)
             .expect("auto_pause_on_vpn should turn on");
         assert!(settings.auto_pause_on_vpn);
+    }
+
+    #[test]
+    fn terminate_child_with_timeout_stops_running_process() {
+        #[cfg(windows)]
+        let mut child = Command::new(benchmark::system32_exe("ping.exe"))
+            .args(["-n", "10", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+
+        #[cfg(not(windows))]
+        let mut child = Command::new("sleep")
+            .arg("10")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+
+        terminate_child_with_timeout(&mut child, Duration::from_secs(3))
+            .expect("child should terminate cleanly");
+        assert!(child.try_wait().expect("try_wait").is_some());
+    }
+
+    #[test]
+    fn benchmark_args_include_vpn_ipset_exclude() {
+        let dir = PathBuf::from(r"C:\Program Files\Nox\engine");
+        let exclude = PathBuf::from(r"C:\Users\Test\AppData\Local\Nox\ipset-exclude.txt");
+        let args = build_winws2_args_with_exclude(&dir, &Settings::default(), Some(&exclude));
+        assert!(
+            args.iter()
+                .any(|a| a.starts_with("--ipset-exclude=") && a.contains("ipset-exclude.txt")),
+            "expected --ipset-exclude in args: {args:?}"
+        );
     }
 }

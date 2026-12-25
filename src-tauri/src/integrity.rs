@@ -106,12 +106,23 @@ fn compute_sha256(path: &Path) -> Result<(String, u64), String> {
     Ok((hex, total))
 }
 
-fn load_manifest(engine_dir: &Path) -> Result<(EngineManifest, String), String> {
-    let trimmed = EMBEDDED_MANIFEST_RAW.trim();
+fn load_manifest_from_sources(
+    embedded_raw: &str,
+    engine_dir: &Path,
+    allow_disk_fallback: bool,
+) -> Result<(EngineManifest, String), String> {
+    let trimmed = embedded_raw.trim();
     if !trimmed.is_empty() && trimmed != "null" {
         let parsed: EngineManifest = serde_json::from_str(trimmed)
             .map_err(|e| format!("Повреждён встроенный SHA-256 манифест: {e}"))?;
         return Ok((parsed, "встроенный в Nox.exe".to_string()));
+    }
+
+    if !allow_disk_fallback {
+        return Err(
+            "В релизной сборке отсутствует встроенный SHA-256 манифест целостности. Переустановите официальную сборку Nox."
+                .to_string(),
+        );
     }
 
     let disk_manifest = engine_dir.join("manifest.sha256.json");
@@ -130,6 +141,10 @@ fn load_manifest(engine_dir: &Path) -> Result<(EngineManifest, String), String> 
     let parsed: EngineManifest = serde_json::from_str(&raw)
         .map_err(|e| format!("Некорректный формат manifest.sha256.json: {e}"))?;
     Ok((parsed, "manifest.sha256.json".to_string()))
+}
+
+fn load_manifest(engine_dir: &Path) -> Result<(EngineManifest, String), String> {
+    load_manifest_from_sources(EMBEDDED_MANIFEST_RAW, engine_dir, cfg!(debug_assertions))
 }
 
 /// Проверяет подлинность и целостность всех файлов комплекта `winws2` перед запуском.
@@ -408,5 +423,40 @@ mod tests {
         assert!(validate_safe_relative_path(r"C:\Windows\cmd.exe").is_err());
         assert!(validate_safe_relative_path("/etc/passwd").is_err());
         assert!(validate_safe_relative_path("lua/zapret-lib.lua").is_ok());
+    }
+
+    #[test]
+    fn release_mode_rejects_disk_fallback_when_embedded_missing() {
+        let dir = make_temp_dir("release_no_fallback");
+        let manifest_json = serde_json::json!({
+            "bundle_commit": BUNDLE_COMMIT,
+            "files": []
+        })
+        .to_string();
+        fs::write(dir.join("manifest.sha256.json"), manifest_json).expect("write disk manifest");
+
+        let res = load_manifest_from_sources("null", &dir, false);
+        assert!(res.is_err());
+        assert!(res
+            .unwrap_err()
+            .contains("встроенный SHA-256 манифест"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_mode_allows_disk_fallback_when_embedded_missing() {
+        let dir = make_temp_dir("debug_fallback");
+        let manifest_json = serde_json::json!({
+            "bundle_commit": BUNDLE_COMMIT,
+            "files": []
+        })
+        .to_string();
+        fs::write(dir.join("manifest.sha256.json"), manifest_json).expect("write disk manifest");
+
+        let (parsed, source) =
+            load_manifest_from_sources("null", &dir, true).expect("debug fallback should work");
+        assert_eq!(parsed.bundle_commit, BUNDLE_COMMIT);
+        assert_eq!(source, "manifest.sha256.json");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

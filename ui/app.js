@@ -6,7 +6,7 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
-  const DEFAULT_APP_VERSION = "0.2.3";
+  const DEFAULT_APP_VERSION = "0.2.4";
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
@@ -520,7 +520,45 @@
     els.strategyList.appendChild(frag);
   }
 
-  function renderLogs() {
+  function isLogNearBottom() {
+    if (!els.logConsole) return true;
+    return (
+      els.logConsole.scrollHeight -
+        els.logConsole.scrollTop -
+        els.logConsole.clientHeight <=
+      24
+    );
+  }
+
+  function createLogEntryNode(entry) {
+    const row = document.createElement("div");
+    row.className = "log-entry";
+
+    const time = document.createElement("span");
+    time.className = "log-time";
+    time.textContent = entry.time;
+
+    const msg = document.createElement("span");
+    msg.className = "log-msg";
+
+    const tag = document.createElement("span");
+    const allowedClasses = ["core", "sys", "ok", "warn", "err"];
+    const safeTagClass = allowedClasses.includes(entry.tag_class) ? entry.tag_class : "sys";
+    tag.className = `log-tag ${safeTagClass}`;
+    tag.textContent = `[${entry.tag_text}]`;
+
+    msg.appendChild(tag);
+    msg.appendChild(document.createTextNode(entry.message));
+
+    row.appendChild(time);
+    row.appendChild(msg);
+    return row;
+  }
+
+  function renderLogs(forceScroll = false) {
+    const shouldStick = forceScroll || isLogNearBottom();
+    const prevScrollTop = els.logConsole.scrollTop;
+
     const items = state.logs.filter((entry) =>
       state.logFilter === "all" ? true : entry.category === state.logFilter
     );
@@ -537,33 +575,43 @@
 
     const frag = document.createDocumentFragment();
     items.forEach((entry) => {
-      const row = document.createElement("div");
-      row.className = "log-entry";
-
-      const time = document.createElement("span");
-      time.className = "log-time";
-      time.textContent = entry.time;
-
-      const msg = document.createElement("span");
-      msg.className = "log-msg";
-
-      const tag = document.createElement("span");
-      const allowedClasses = ["core", "sys", "ok", "warn", "err"];
-      const safeTagClass = allowedClasses.includes(entry.tag_class) ? entry.tag_class : "sys";
-      tag.className = `log-tag ${safeTagClass}`;
-      tag.textContent = `[${entry.tag_text}]`;
-
-      msg.appendChild(tag);
-      msg.appendChild(document.createTextNode(entry.message));
-
-      row.appendChild(time);
-      row.appendChild(msg);
-      frag.appendChild(row);
+      frag.appendChild(createLogEntryNode(entry));
     });
 
     els.logConsole.textContent = "";
     els.logConsole.appendChild(frag);
-    els.logConsole.scrollTop = els.logConsole.scrollHeight;
+    if (shouldStick) {
+      els.logConsole.scrollTop = els.logConsole.scrollHeight;
+    } else {
+      els.logConsole.scrollTop = prevScrollTop;
+    }
+  }
+
+  function appendLogEntry(entry) {
+    const wasNearBottom = isLogNearBottom();
+    const matchesFilter =
+      state.logFilter === "all" || entry.category === state.logFilter;
+    const filteredCount =
+      state.logFilter === "all"
+        ? state.logs.length
+        : state.logs.filter((item) => item.category === state.logFilter).length;
+    els.logCountLabel.textContent = `Записей: ${filteredCount}`;
+
+    if (!matchesFilter) return;
+
+    const empty = els.logConsole.querySelector(".log-empty");
+    if (empty) {
+      empty.remove();
+    }
+
+    els.logConsole.appendChild(createLogEntryNode(entry));
+    while (els.logConsole.children.length > 300) {
+      els.logConsole.removeChild(els.logConsole.firstElementChild);
+    }
+
+    if (wasNearBottom) {
+      els.logConsole.scrollTop = els.logConsole.scrollHeight;
+    }
   }
 
   function switchView(viewName) {
@@ -1833,7 +1881,7 @@
           state.unreadLogs = true;
           els.logUnreadDot.classList.add("is-visible");
         }
-        renderLogs();
+        appendLogEntry(event.payload);
       });
       await listen("nox://navigate", (event) => {
         if (event.payload && event.payload in els.views) {
@@ -1898,7 +1946,7 @@
         state.pendingUpdate = availableUpdate;
       }
       renderSnapshot(snap);
-      renderLogs();
+      renderLogs(true);
 
       if (snap && snap.should_show_intro) {
         armPendingIntro(snap);

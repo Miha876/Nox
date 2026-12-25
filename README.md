@@ -1,4 +1,4 @@
-# Nox · 0.2.3
+# Nox · 0.2.4
 
 Клиент [zapret2](https://github.com/bol-van/zapret2) для Windows в оформлении **Liquid Glass**. Сравните шесть стратегий на своём подключении, выберите подходящую и управляйте обходом из трея — без конфликтов с VPN.
 
@@ -46,9 +46,11 @@ Nox запускает `winws2.exe` из [официального компле�
 
 Установщик разрешает установку только в `C:\Program Files\Nox`. Перед каждым запуском `winws2.exe` проверяются встроенные контрольные суммы SHA-256 и размеры файлов `engine`, блокируются ссылки и посторонние `.exe`/`.dll`/`.sys`.
 
-## Локальная сборка
+## Сборка и релизы
 
-Понадобятся Windows 10/11 x64, стабильный Rust (MSVC), WebView2 Runtime, PowerShell 7 (`pwsh`) и Inno Setup 6 (`ISCC.exe`).
+Официальные релизы собираются в [GitHub Actions](.github/workflows/release.yml) на `windows-latest` с проверками тестов, файлом контрольных сумм `SHA256SUMS.txt` и официальной аттестацией происхождения сборки (GitHub Build Provenance Attestation).
+
+Для локальной сборки понадобятся Windows 10/11 x64, стабильный Rust (MSVC), WebView2 Runtime, PowerShell 7 (`pwsh`) и Inno Setup 6 (`ISCC.exe`).
 
 ```powershell
 cargo test --manifest-path src-tauri/Cargo.toml
