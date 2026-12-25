@@ -195,9 +195,11 @@ jobs:
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText($notesPath, $notes, $utf8NoBom)
 
-          $exists = $true
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
 
           if ($exists) {
             gh release upload $tag $installer $sums --clobber
