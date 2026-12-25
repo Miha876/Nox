@@ -94,6 +94,41 @@ pub enum EngineStatus {
     Error,
 }
 
+/// Тема оформления интерфейса (тёмная или светлая Crystal Lens).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "Тёмная",
+            ThemeMode::Light => "Светлая",
+        }
+    }
+}
+
+/// Базовый цвет акцента Crystal Lens (оригинальный фиолетовый Nox).
+pub const DEFAULT_ACCENT_COLOR: &str = "#8b5cf6";
+
+fn default_accent_color() -> String {
+    DEFAULT_ACCENT_COLOR.to_string()
+}
+
+/// Строгая проверка hex-цвета акцента (`#RRGGBB` -> строчный `#rrggbb`).
+pub fn normalize_accent_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_lowercase()))
+}
+
 fn default_true() -> bool {
     true
 }
@@ -112,6 +147,10 @@ pub struct Settings {
     pub use_youtube_hostlist: bool,
     #[serde(default = "default_true")]
     pub auto_pause_on_vpn: bool,
+    #[serde(default)]
+    pub theme: ThemeMode,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
     pub onboarding_completed_version: Option<String>,
     pub intro_shown_install_id: Option<String>,
     pub initial_benchmark_completed: bool,
@@ -132,6 +171,10 @@ struct SettingsWire {
     #[serde(default = "default_true")]
     auto_pause_on_vpn: bool,
     #[serde(default)]
+    theme: ThemeMode,
+    #[serde(default = "default_accent_color")]
+    accent_color: String,
+    #[serde(default)]
     #[allow(dead_code)]
     discord_voice_flowseal: bool,
     onboarding_completed_version: Option<String>,
@@ -151,6 +194,8 @@ impl Default for SettingsWire {
             game_filter: d.game_filter,
             use_youtube_hostlist: d.use_youtube_hostlist,
             auto_pause_on_vpn: d.auto_pause_on_vpn,
+            theme: d.theme,
+            accent_color: d.accent_color,
             discord_voice_flowseal: false,
             onboarding_completed_version: d.onboarding_completed_version,
             intro_shown_install_id: d.intro_shown_install_id,
@@ -170,6 +215,9 @@ impl From<SettingsWire> for Settings {
             game_filter: wire.game_filter,
             use_youtube_hostlist: wire.use_youtube_hostlist,
             auto_pause_on_vpn: wire.auto_pause_on_vpn,
+            theme: wire.theme,
+            accent_color: normalize_accent_color(&wire.accent_color)
+                .unwrap_or_else(default_accent_color),
             onboarding_completed_version: wire.onboarding_completed_version,
             intro_shown_install_id: wire.intro_shown_install_id,
             initial_benchmark_completed: wire.initial_benchmark_completed,
@@ -188,6 +236,8 @@ impl Default for Settings {
             game_filter: false,
             use_youtube_hostlist: true,
             auto_pause_on_vpn: true,
+            theme: ThemeMode::Dark,
+            accent_color: default_accent_color(),
             onboarding_completed_version: None,
             intro_shown_install_id: None,
             initial_benchmark_completed: false,
@@ -463,6 +513,8 @@ mod tests {
             game_filter: true,
             use_youtube_hostlist: true,
             auto_pause_on_vpn: false,
+            theme: ThemeMode::Light,
+            accent_color: "#10b981".to_string(),
             onboarding_completed_version: Some("0.2.3".to_string()),
             intro_shown_install_id: Some("install-2".to_string()),
             initial_benchmark_completed: true,
@@ -472,5 +524,46 @@ mod tests {
         assert!(!json.contains("discord_voice_flowseal"));
         let decoded: Settings = serde_json::from_str(&json).expect("deserialize settings");
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn normalize_accent_color_validates_strict_hex() {
+        assert_eq!(
+            normalize_accent_color(" #10B981 "),
+            Some("#10b981".to_string())
+        );
+        assert_eq!(
+            normalize_accent_color("#8b5cf6"),
+            Some("#8b5cf6".to_string())
+        );
+        assert!(normalize_accent_color("8b5cf6").is_none());
+        assert!(normalize_accent_color("#fff").is_none());
+        assert!(normalize_accent_color("#12345g").is_none());
+        assert!(normalize_accent_color("red").is_none());
+    }
+
+    #[test]
+    fn settings_deserialize_v025_defaults_theme_and_accent() {
+        let v025_json = r#"{
+            "strategy_id": "alt2",
+            "driver_mode": "balanced",
+            "auto_connect": true,
+            "minimize_to_tray": true,
+            "start_minimized": false,
+            "game_filter": false,
+            "use_youtube_hostlist": true,
+            "auto_pause_on_vpn": true,
+            "onboarding_completed_version": "0.2.5",
+            "intro_shown_install_id": "inst-025",
+            "initial_benchmark_completed": true
+        }"#;
+        let parsed: Settings = serde_json::from_str(v025_json).expect("v0.2.5 settings");
+        assert_eq!(parsed.theme, ThemeMode::Dark);
+        assert_eq!(parsed.accent_color, DEFAULT_ACCENT_COLOR);
+
+        // Некорректный hex в файле настроек безопасно сбрасывается к умолчанию
+        let bad_hex = r#"{"strategy_id":"preset2","accent_color":"javascript:alert(1)"}"#;
+        let sanitized: Settings = serde_json::from_str(bad_hex).expect("sanitized");
+        assert_eq!(sanitized.accent_color, DEFAULT_ACCENT_COLOR);
     }
 }

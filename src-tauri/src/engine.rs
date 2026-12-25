@@ -15,8 +15,9 @@ use crate::benchmark::{self, HTTPS_TARGETS_COUNT, PING_TARGETS_COUNT, TOTAL_TARG
 use crate::config;
 use crate::integrity::{resolve_engine_dir, verify_engine_integrity};
 use crate::models::{
-    BenchmarkProgress, BenchmarkReport, DriverMode, EngineStatus, IntegrityReport, LogEntry,
-    Settings, StateSnapshot, StrategyId, StrategyTestResult, UpdateInfo,
+    normalize_accent_color, BenchmarkProgress, BenchmarkReport, DriverMode, EngineStatus,
+    IntegrityReport, LogEntry, Settings, StateSnapshot, StrategyId, StrategyTestResult, ThemeMode,
+    UpdateInfo,
 };
 use crate::strategies::{all_strategies, build_winws2_args_with_exclude, clean_win_path, BUNDLE_COMMIT};
 use crate::tray;
@@ -1454,6 +1455,57 @@ impl AppState {
                     );
                 }
             }
+        }
+
+        self.emit_state(app);
+        Ok(self.snapshot())
+    }
+
+    pub fn set_theme(&self, app: &AppHandle, theme: ThemeMode) -> Result<StateSnapshot, String> {
+        let (_, changed) = self.persist_settings(|st| {
+            let mut next = st.settings.clone();
+            let changed = next.theme != theme;
+            next.theme = theme;
+            Ok((next, changed))
+        })?;
+
+        if changed {
+            self.push_log(
+                app,
+                "sys",
+                "sys",
+                "оформление",
+                format!("Тема оформления: {}", theme.label()),
+            );
+        }
+
+        self.emit_state(app);
+        Ok(self.snapshot())
+    }
+
+    pub fn set_accent_color(
+        &self,
+        app: &AppHandle,
+        accent_color: String,
+    ) -> Result<StateSnapshot, String> {
+        let normalized = normalize_accent_color(&accent_color)
+            .ok_or_else(|| "Некорректный цвет акцента (ожидается формат #RRGGBB)".to_string())?;
+
+        let (_, changed) = self.persist_settings(|st| {
+            let mut next = st.settings.clone();
+            let changed = next.accent_color != normalized;
+            next.accent_color = normalized.clone();
+            Ok((next, changed))
+        })?;
+
+        if changed {
+            self.push_log(
+                app,
+                "sys",
+                "sys",
+                "оформление",
+                format!("Цвет акцента: {normalized}"),
+            );
         }
 
         self.emit_state(app);

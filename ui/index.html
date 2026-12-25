@@ -28,7 +28,7 @@
           </span>
           <span class="brand-name" data-tauri-drag-region>Nox</span>
           <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
-            v0.2.5
+            v0.2.6
           </button>
         </div>
 
@@ -67,7 +67,7 @@
         <div class="info-meta-list">
           <div class="info-meta-row">
             <span>Версия</span>
-            <span id="aboutVersion">v0.2.5</span>
+            <span id="aboutVersion">v0.2.6</span>
           </div>
           <div class="info-meta-row">
             <span>Автор</span>
@@ -94,16 +94,16 @@
               <svg class="orb-dial-svg" viewBox="0 0 214 214" aria-hidden="true">
                 <defs>
                   <linearGradient id="violetArcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#f5f3ff"/>
-                    <stop offset="50%" stop-color="#c4b5fd"/>
-                    <stop offset="100%" stop-color="#8b5cf6"/>
+                    <stop offset="0%" style="stop-color: var(--accent-soft)"/>
+                    <stop offset="50%" style="stop-color: var(--accent-hi)"/>
+                    <stop offset="100%" style="stop-color: var(--accent)"/>
                   </linearGradient>
                 </defs>
                 <g id="dialTicksGroup" class="dial-ticks"></g>
                 <circle class="dial-track" cx="107" cy="107" r="89"/>
                 <circle class="dial-arc" cx="107" cy="107" r="89"/>
                 <g class="dial-orbit">
-                  <circle cx="196" cy="107" r="3" fill="#ddd6fe"/>
+                  <circle cx="196" cy="107" r="3" style="fill: var(--accent-soft)"/>
                 </g>
               </svg>
 
@@ -195,6 +195,45 @@
             <div>
               <div class="view-title">Настройки</div>
               <div class="view-subtitle">Параметры работы и запуска</div>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="group-label">Оформление</div>
+            <div class="group-list">
+              <div class="setting-row setting-row-segment-head">
+                <div class="setting-copy">
+                  <div class="setting-name">Тема</div>
+                  <div class="setting-hint">Тёмная или светлая Crystal Lens</div>
+                </div>
+              </div>
+              <div class="segment-control segment-control-2" role="radiogroup" aria-label="Тема оформления">
+                <div class="segment-thumb" id="themeSegmentThumb" aria-hidden="true"></div>
+                <button type="button" class="segment-btn is-selected" data-theme-choice="dark" role="radio" aria-checked="true">Тёмная</button>
+                <button type="button" class="segment-btn" data-theme-choice="light" role="radio" aria-checked="false">Светлая</button>
+              </div>
+
+              <div class="setting-row setting-row-top-border accent-row">
+                <div class="accent-row-head">
+                  <div class="setting-copy">
+                    <div class="setting-name">Цвет акцента</div>
+                    <div class="setting-hint">Выберите готовый оттенок или свой</div>
+                  </div>
+                  <span class="accent-hex-pill" id="accentHexLabel">#8b5cf6</span>
+                </div>
+                <div class="accent-swatches" role="radiogroup" aria-label="Цвет акцента">
+                  <button type="button" class="accent-swatch is-selected" data-accent="#8b5cf6" style="--swatch:#8b5cf6" title="Фиолетовый" aria-label="Фиолетовый" role="radio" aria-checked="true"></button>
+                  <button type="button" class="accent-swatch" data-accent="#6366f1" style="--swatch:#6366f1" title="Индиго" aria-label="Индиго" role="radio" aria-checked="false"></button>
+                  <button type="button" class="accent-swatch" data-accent="#3b82f6" style="--swatch:#3b82f6" title="Синий" aria-label="Синий" role="radio" aria-checked="false"></button>
+                  <button type="button" class="accent-swatch" data-accent="#10b981" style="--swatch:#10b981" title="Изумруд" aria-label="Изумруд" role="radio" aria-checked="false"></button>
+                  <button type="button" class="accent-swatch" data-accent="#f59e0b" style="--swatch:#f59e0b" title="Янтарь" aria-label="Янтарь" role="radio" aria-checked="false"></button>
+                  <button type="button" class="accent-swatch" data-accent="#ec4899" style="--swatch:#ec4899" title="Розовый" aria-label="Розовый" role="radio" aria-checked="false"></button>
+                  <button type="button" class="accent-swatch" data-accent="#ef4444" style="--swatch:#ef4444" title="Алый" aria-label="Алый" role="radio" aria-checked="false"></button>
+                  <label class="accent-custom-btn" id="accentCustomLabel" title="Свой цвет">
+                    <input type="color" id="accentColorInput" value="#8b5cf6" aria-label="Выбрать свой цвет акцента">
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -429,7 +468,7 @@
             </svg>
           </div>
           <div class="intro-wordmark">Nox</div>
-          <div class="intro-sub" id="introSub">v0.2.5</div>
+          <div class="intro-sub" id="introSub">v0.2.6</div>
           <div class="intro-progress-track" aria-hidden="true">
             <div class="intro-progress-fill"></div>
           </div>
@@ -554,7 +593,7 @@
           <div class="update-badge">Доступно обновление</div>
           <div class="modal-title" id="updateModalTitle">Вышла новая версия Nox</div>
           <div class="update-version-strip">
-            <span class="update-ver-pill" id="updateCurrentVer">v0.2.5</span>
+            <span class="update-ver-pill" id="updateCurrentVer">v0.2.6</span>
             <span class="update-arrow" aria-hidden="true">→</span>
             <span class="update-ver-pill is-new" id="updateLatestVer">v0.3.0</span>
           </div>

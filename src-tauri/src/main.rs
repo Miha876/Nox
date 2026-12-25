@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use crate::engine::AppState;
 use crate::models::{
     BenchmarkReport, DriverMode, IntegrityReport, LogEntry, StateSnapshot, StrategyId,
-    StrategyInfo, UpdateInfo, WindowDisplayState,
+    StrategyInfo, ThemeMode, UpdateInfo, WindowDisplayState,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -122,6 +122,30 @@ async fn update_setting(
     tauri::async_runtime::spawn_blocking(move || st.update_flag(&app, key.as_str(), value))
         .await
         .map_err(|e| format!("Внутренняя ошибка обновления настроек: {e}"))?
+}
+
+#[tauri::command]
+async fn set_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: ThemeMode,
+) -> Result<StateSnapshot, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || st.set_theme(&app, theme))
+        .await
+        .map_err(|e| format!("Внутренняя ошибка смены темы: {e}"))?
+}
+
+#[tauri::command]
+async fn set_accent_color(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    accent_color: String,
+) -> Result<StateSnapshot, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || st.set_accent_color(&app, accent_color))
+        .await
+        .map_err(|e| format!("Внутренняя ошибка смены цвета акцента: {e}"))?
 }
 
 #[tauri::command]
@@ -335,6 +359,8 @@ fn main() {
             select_strategy,
             set_driver_mode,
             update_setting,
+            set_theme,
+            set_accent_color,
             set_autostart,
             reset_settings,
             verify_integrity,

@@ -6,7 +6,8 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
-  const DEFAULT_APP_VERSION = "0.2.5";
+  const DEFAULT_APP_VERSION = "0.2.6";
+  const DEFAULT_ACCENT_COLOR = "#8b5cf6";
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
@@ -72,6 +73,12 @@
     quickAutoPauseVpn: document.getElementById("quickAutoPauseVpn"),
     quickAutoPauseVpnDesc: document.getElementById("quickAutoPauseVpnDesc"),
     driverSegmentThumb: document.getElementById("driverSegmentThumb"),
+    themeSegmentThumb: document.getElementById("themeSegmentThumb"),
+    themeBtns: Array.from(document.querySelectorAll("[data-theme-choice]")),
+    accentSwatches: Array.from(document.querySelectorAll("[data-accent]")),
+    accentCustomLabel: document.getElementById("accentCustomLabel"),
+    accentColorInput: document.getElementById("accentColorInput"),
+    accentHexLabel: document.getElementById("accentHexLabel"),
     navBar: document.getElementById("navBar"),
     navBtns: Array.from(document.querySelectorAll(".nav-btn")),
     views: {
@@ -331,6 +338,123 @@
     }
   }
 
+  function parseHexRgb(hex) {
+    if (typeof hex !== "string") return null;
+    const match = /^#([0-9a-fA-F]{6})$/.exec(hex.trim());
+    if (!match) return null;
+    const n = parseInt(match[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function mixRgb(rgb, target, amount) {
+    return [
+      Math.round(rgb[0] + (target[0] - rgb[0]) * amount),
+      Math.round(rgb[1] + (target[1] - rgb[1]) * amount),
+      Math.round(rgb[2] + (target[2] - rgb[2]) * amount)
+    ];
+  }
+
+  function rgbToHex(rgb) {
+    return (
+      "#" +
+      rgb
+        .map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, "0"))
+        .join("")
+    );
+  }
+
+  function relativeLuminance(rgb) {
+    const lin = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  }
+
+  function applyAppearance(theme, rawAccent) {
+    const mode = theme === "light" ? "light" : "dark";
+    const parsed = parseHexRgb(rawAccent);
+    const accentHex = parsed ? rawAccent.trim().toLowerCase() : DEFAULT_ACCENT_COLOR;
+    const rgb = parsed || parseHexRgb(DEFAULT_ACCENT_COLOR);
+
+    const hi = mixRgb(rgb, [255, 255, 255], 0.50);
+    const soft = mixRgb(rgb, [255, 255, 255], 0.74);
+    const deep = mixRgb(rgb, [15, 16, 24], 0.42);
+    const lum = relativeLuminance(rgb);
+    const onSolid = lum > 0.56 ? "#141622" : "#ffffff";
+
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--accent", accentHex);
+    rootStyle.setProperty("--accent-rgb", rgb.join(", "));
+    rootStyle.setProperty("--accent-hi", rgbToHex(hi));
+    rootStyle.setProperty("--accent-hi-rgb", hi.join(", "));
+    rootStyle.setProperty("--accent-soft", rgbToHex(soft));
+    rootStyle.setProperty("--accent-soft-rgb", soft.join(", "));
+    rootStyle.setProperty("--accent-deep", rgbToHex(deep));
+    rootStyle.setProperty("--accent-deep-rgb", deep.join(", "));
+    rootStyle.setProperty("--accent-on-solid", onSolid);
+    rootStyle.setProperty(
+      "--accent-tint-text",
+      mode === "light" ? rgbToHex(mixRgb(rgb, [15, 16, 24], 0.34)) : rgbToHex(soft)
+    );
+
+    if (els.stage) els.stage.dataset.theme = mode;
+    document.documentElement.dataset.theme = mode;
+
+    els.themeBtns.forEach((btn) => {
+      const selected = btn.dataset.themeChoice === mode;
+      btn.classList.toggle("is-selected", selected);
+      btn.setAttribute("aria-checked", String(selected));
+    });
+    if (els.themeSegmentThumb) {
+      els.themeSegmentThumb.style.transform =
+        mode === "light" ? "translateX(100%)" : "translateX(0%)";
+    }
+
+    let matchedPreset = false;
+    els.accentSwatches.forEach((btn) => {
+      const selected = btn.dataset.accent.toLowerCase() === accentHex;
+      if (selected) matchedPreset = true;
+      btn.classList.toggle("is-selected", selected);
+      btn.setAttribute("aria-checked", String(selected));
+    });
+    if (els.accentCustomLabel) {
+      els.accentCustomLabel.classList.toggle("is-selected", !matchedPreset);
+    }
+    if (els.accentColorInput && els.accentColorInput.value.toLowerCase() !== accentHex) {
+      els.accentColorInput.value = accentHex;
+    }
+    if (els.accentHexLabel) {
+      els.accentHexLabel.textContent = accentHex;
+    }
+  }
+
+  async function handleSelectTheme(theme) {
+    if (!state.snapshot) return;
+    const prev = state.snapshot.settings.theme || "dark";
+    applyAppearance(theme, state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR);
+    try {
+      const snap = await callBackend("set_theme", { theme });
+      renderSnapshot(snap);
+    } catch (err) {
+      applyAppearance(prev, state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR);
+      showToast("Не удалось сменить тему", String(err), true);
+    }
+  }
+
+  async function handleSelectAccent(accentColor) {
+    if (!state.snapshot) return;
+    const prev = state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR;
+    applyAppearance(state.snapshot.settings.theme || "dark", accentColor);
+    try {
+      const snap = await callBackend("set_accent_color", { accentColor });
+      renderSnapshot(snap);
+    } catch (err) {
+      applyAppearance(state.snapshot.settings.theme || "dark", prev);
+      showToast("Не удалось сохранить цвет акцента", String(err), true);
+    }
+  }
+
   function renderSnapshot(snap) {
     if (!snap || !snap.settings) return;
     state.snapshot = snap;
@@ -352,6 +476,7 @@
     }
 
     els.stage.dataset.state = isBench ? "connecting" : snap.status;
+    applyAppearance(snap.settings.theme || "dark", snap.settings.accent_color || DEFAULT_ACCENT_COLOR);
     els.mainSwitch.setAttribute(
       "aria-pressed",
       String(!isBench && (snap.status === "active" || snap.status === "connecting" || snap.status === "paused"))
@@ -1469,7 +1594,26 @@
     els.updateReleaseMeta.textContent = info.release_name
       ? `Доступен стабильный релиз: ${info.release_name}.`
       : `Доступен новый стабильный релиз Nox v${info.latest_version} на GitHub.`;
-    if (els.btnUpdateInstall) {
+    els.themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
+  });
+  els.accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
+  });
+  if (els.accentColorInput) {
+    els.accentColorInput.addEventListener("input", () => {
+      const mode =
+        state.snapshot && state.snapshot.settings
+          ? state.snapshot.settings.theme || "dark"
+          : "dark";
+      applyAppearance(mode, els.accentColorInput.value);
+    });
+    els.accentColorInput.addEventListener("change", () => {
+      handleSelectAccent(els.accentColorInput.value);
+    });
+  }
+
+  if (els.btnUpdateInstall) {
       els.btnUpdateInstall.hidden = !canAutoInstall;
       els.btnUpdateInstall.disabled = false;
       els.btnUpdateInstall.textContent = "Обновить сейчас";
@@ -1501,7 +1645,26 @@
   async function handleInstallUpdate() {
     if (state.updateInstalling) return;
     state.updateInstalling = true;
-    if (els.btnUpdateInstall) {
+    els.themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
+  });
+  els.accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
+  });
+  if (els.accentColorInput) {
+    els.accentColorInput.addEventListener("input", () => {
+      const mode =
+        state.snapshot && state.snapshot.settings
+          ? state.snapshot.settings.theme || "dark"
+          : "dark";
+      applyAppearance(mode, els.accentColorInput.value);
+    });
+    els.accentColorInput.addEventListener("change", () => {
+      handleSelectAccent(els.accentColorInput.value);
+    });
+  }
+
+  if (els.btnUpdateInstall) {
       els.btnUpdateInstall.disabled = true;
       els.btnUpdateInstall.textContent = "Скачивание и проверка…";
     }
@@ -1510,12 +1673,50 @@
 
     try {
       await callBackend("install_available_update");
-      if (els.btnUpdateInstall) {
+      els.themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
+  });
+  els.accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
+  });
+  if (els.accentColorInput) {
+    els.accentColorInput.addEventListener("input", () => {
+      const mode =
+        state.snapshot && state.snapshot.settings
+          ? state.snapshot.settings.theme || "dark"
+          : "dark";
+      applyAppearance(mode, els.accentColorInput.value);
+    });
+    els.accentColorInput.addEventListener("change", () => {
+      handleSelectAccent(els.accentColorInput.value);
+    });
+  }
+
+  if (els.btnUpdateInstall) {
         els.btnUpdateInstall.textContent = "Запуск установщика…";
       }
     } catch (err) {
       state.updateInstalling = false;
-      if (els.btnUpdateInstall) {
+      els.themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
+  });
+  els.accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
+  });
+  if (els.accentColorInput) {
+    els.accentColorInput.addEventListener("input", () => {
+      const mode =
+        state.snapshot && state.snapshot.settings
+          ? state.snapshot.settings.theme || "dark"
+          : "dark";
+      applyAppearance(mode, els.accentColorInput.value);
+    });
+    els.accentColorInput.addEventListener("change", () => {
+      handleSelectAccent(els.accentColorInput.value);
+    });
+  }
+
+  if (els.btnUpdateInstall) {
         els.btnUpdateInstall.disabled = false;
         els.btnUpdateInstall.textContent = "Обновить сейчас";
       }
@@ -1761,6 +1962,25 @@
       if (strategyId) {
         await handleSelectStrategy(strategyId);
       }
+    });
+  }
+
+  els.themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
+  });
+  els.accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
+  });
+  if (els.accentColorInput) {
+    els.accentColorInput.addEventListener("input", () => {
+      const mode =
+        state.snapshot && state.snapshot.settings
+          ? state.snapshot.settings.theme || "dark"
+          : "dark";
+      applyAppearance(mode, els.accentColorInput.value);
+    });
+    els.accentColorInput.addEventListener("change", () => {
+      handleSelectAccent(els.accentColorInput.value);
     });
   }
 
