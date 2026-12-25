@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::models::IntegrityReport;
 use crate::strategies::{clean_win_path, BUNDLE_COMMIT, REQUIRED_ENGINE_FILES};
 
-const EMBEDDED_MANIFEST_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded_manifest.json"));
+const EMBEDDED_MANIFEST_RAW: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/embedded_manifest.json"));
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +59,9 @@ fn is_symlink_or_reparse(path: &Path) -> Result<bool, String> {
 
 fn validate_safe_relative_path(rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
-        return Err(format!("Недопустимый относительный путь в манифесте: {rel}"));
+        return Err(format!(
+            "Недопустимый относительный путь в манифесте: {rel}"
+        ));
     }
     let normalized = rel.replace('\\', "/");
     let mut out = PathBuf::new();
@@ -79,7 +82,8 @@ fn validate_safe_relative_path(rel: &str) -> Result<PathBuf, String> {
 }
 
 fn compute_sha256(path: &Path) -> Result<(String, u64), String> {
-    let file = File::open(path).map_err(|e| format!("Не удалось открыть {}: {e}", path.display()))?;
+    let file =
+        File::open(path).map_err(|e| format!("Не удалось открыть {}: {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -166,7 +170,9 @@ pub fn verify_engine_integrity(engine_dir: &Path) -> IntegrityReport {
 
     match is_symlink_or_reparse(engine_dir) {
         Ok(true) => {
-            errors.push("Каталог engine не может быть символической ссылкой или junction".to_string());
+            errors.push(
+                "Каталог engine не может быть символической ссылкой или junction".to_string(),
+            );
             return IntegrityReport {
                 ok: false,
                 source: "заблокировано".to_string(),
@@ -329,7 +335,8 @@ fn verify_with_manifest(
                 continue;
             };
             let lower = name.to_ascii_lowercase();
-            let is_binary = lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".sys");
+            let is_binary =
+                lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".sys");
             if is_binary && !manifest_paths_lower.contains(&lower) {
                 errors.push(format!(
                     "Обнаружен несанкционированный бинарный файл в engine: {name}"
@@ -437,9 +444,7 @@ mod tests {
 
         let res = load_manifest_from_sources("null", &dir, false);
         assert!(res.is_err());
-        assert!(res
-            .unwrap_err()
-            .contains("встроенный SHA-256 манифест"));
+        assert!(res.unwrap_err().contains("встроенный SHA-256 манифест"));
         let _ = fs::remove_dir_all(&dir);
     }
 

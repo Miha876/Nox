@@ -55,7 +55,10 @@ pub fn app_data_dir() -> PathBuf {
         .ok()
         .filter(|v| !v.trim().is_empty())
     {
-        return PathBuf::from(home).join("AppData").join("Local").join("Nox");
+        return PathBuf::from(home)
+            .join("AppData")
+            .join("Local")
+            .join("Nox");
     }
     std::env::temp_dir().join("Nox")
 }
@@ -68,14 +71,68 @@ pub fn load_settings_state() -> LoadedSettings {
     load_settings_state_from(&settings_path())
 }
 
+fn backup_corrupt_settings_file(path: &Path) -> Option<PathBuf> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("settings.json");
+
+    for attempt in 0..16u32 {
+        let backup_name = if attempt == 0 {
+            format!("{file_name}.bak-{ts}")
+        } else {
+            format!("{file_name}.bak-{ts}-{attempt}")
+        };
+        let backup_path = path.with_file_name(backup_name);
+        if fs::symlink_metadata(&backup_path).is_ok() {
+            continue;
+        }
+        if fs::copy(path, &backup_path).is_ok() {
+            return Some(backup_path);
+        }
+        return None;
+    }
+    None
+}
+
 pub fn load_settings_state_from(path: &Path) -> LoadedSettings {
-    if !path.is_file() {
+    // Строго различаем отсутствие файла и ошибку чтения/повреждённый JSON:
+    // при наличии файла НЕ переводим приложение в режим «чистой установки» и сохраняем резервную копию.
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return LoadedSettings {
+                settings: Settings::default(),
+                warning: None,
+                existed_on_disk: false,
+            };
+        }
+        Err(e) => {
+            return LoadedSettings {
+                settings: Settings::default(),
+                warning: Some(format!(
+                    "Ошибка доступа к settings.json ({e}); исходный файл не изменён, применены параметры по умолчанию"
+                )),
+                existed_on_disk: true,
+            };
+        }
+    };
+
+    if !meta.is_file() {
         return LoadedSettings {
             settings: Settings::default(),
-            warning: None,
-            existed_on_disk: false,
+            warning: Some(
+                "settings.json не является обычным файлом; исходный объект не изменён, применены параметры по умолчанию"
+                    .to_string(),
+            ),
+            existed_on_disk: true,
         };
     }
+
     match fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
             Ok(cfg) => LoadedSettings {
@@ -83,18 +140,26 @@ pub fn load_settings_state_from(path: &Path) -> LoadedSettings {
                 warning: None,
                 existed_on_disk: true,
             },
-            Err(e) => LoadedSettings {
-                settings: Settings::default(),
-                warning: Some(format!(
-                    "Не удалось прочитать settings.json ({e}); применены параметры по умолчанию"
-                )),
-                existed_on_disk: false,
-            },
+            Err(e) => {
+                let backup_note = match backup_corrupt_settings_file(path) {
+                    Some(bak) => format!("; резервная копия сохранена: {}", bak.display()),
+                    None => "; исходный файл оставлен без изменений".to_string(),
+                };
+                LoadedSettings {
+                    settings: Settings::default(),
+                    warning: Some(format!(
+                        "Не удалось прочитать settings.json ({e}){backup_note}; применены параметры по умолчанию без повторного автоподбора"
+                    )),
+                    existed_on_disk: true,
+                }
+            }
         },
         Err(e) => LoadedSettings {
             settings: Settings::default(),
-            warning: Some(format!("Ошибка чтения settings.json: {e}")),
-            existed_on_disk: false,
+            warning: Some(format!(
+                "Ошибка чтения settings.json ({e}); исходный файл не изменён, применены параметры по умолчанию"
+            )),
+            existed_on_disk: true,
         },
     }
 }
@@ -288,6 +353,7 @@ mod tests {
     fn roundtrip_save_and_load() {
         let path = temp_settings_file("roundtrip");
         let cfg = Settings {
+            schema_version: crate::models::SETTINGS_SCHEMA_VERSION,
             strategy_id: StrategyId::Alt4,
             driver_mode: DriverMode::Extended,
             auto_connect: true,
@@ -344,7 +410,11 @@ mod tests {
         .expect("write");
 
         let loaded = load_settings_state_from(&path);
-        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(
+            loaded.warning.is_none(),
+            "unexpected warning: {:?}",
+            loaded.warning
+        );
         assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings.strategy_id, StrategyId::Alt3);
         assert!(loaded.settings.auto_connect);
@@ -379,7 +449,11 @@ mod tests {
         .expect("write");
 
         let loaded = load_settings_state_from(&path);
-        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(
+            loaded.warning.is_none(),
+            "unexpected warning: {:?}",
+            loaded.warning
+        );
         assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings.strategy_id, StrategyId::Alt5);
         assert_eq!(loaded.settings.driver_mode, DriverMode::Tcp);
@@ -419,7 +493,11 @@ mod tests {
         .expect("write");
 
         let loaded = load_settings_state_from(&path);
-        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(
+            loaded.warning.is_none(),
+            "unexpected warning: {:?}",
+            loaded.warning
+        );
         assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings.strategy_id, StrategyId::Alt4);
         assert_eq!(loaded.settings.driver_mode, DriverMode::Extended);
@@ -465,7 +543,11 @@ mod tests {
         .expect("write");
 
         let loaded = load_settings_state_from(&path);
-        assert!(loaded.warning.is_none(), "unexpected warning: {:?}", loaded.warning);
+        assert!(
+            loaded.warning.is_none(),
+            "unexpected warning: {:?}",
+            loaded.warning
+        );
         assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings.strategy_id, StrategyId::Alt4);
         assert_eq!(loaded.settings.driver_mode, DriverMode::Extended);
@@ -500,15 +582,11 @@ mod tests {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).expect("mkdir");
         }
-        fs::write(
-            &path,
-            r#"{"strategy_id":"preset2","custom_args":"--evil"}"#,
-        )
-        .expect("write");
+        fs::write(&path, r#"{"strategy_id":"preset2","custom_args":"--evil"}"#).expect("write");
 
         let loaded = load_settings_state_from(&path);
         assert!(loaded.warning.is_some());
-        assert!(!loaded.existed_on_disk);
+        assert!(loaded.existed_on_disk);
         assert_eq!(loaded.settings, Settings::default());
 
         if let Some(dir) = path.parent() {
@@ -573,9 +651,11 @@ mod tests {
         for idx in 0..8usize {
             let p = path.clone();
             handles.push(thread::spawn(move || {
-                let mut cfg = Settings::default();
-                cfg.intro_shown_install_id = Some(format!("install-{idx}"));
-                cfg.initial_benchmark_completed = true;
+                let cfg = Settings {
+                    intro_shown_install_id: Some(format!("install-{idx}")),
+                    initial_benchmark_completed: true,
+                    ..Settings::default()
+                };
                 save_settings_to(&p, &cfg).expect("concurrent save must succeed");
             }));
         }
@@ -598,6 +678,7 @@ mod tests {
         let path = temp_settings_file("overwrite");
 
         let first = Settings {
+            schema_version: crate::models::SETTINGS_SCHEMA_VERSION,
             strategy_id: StrategyId::Alt3,
             driver_mode: DriverMode::Tcp,
             auto_connect: false,
@@ -619,6 +700,7 @@ mod tests {
         assert_eq!(loaded_first.settings, first);
 
         let second = Settings {
+            schema_version: crate::models::SETTINGS_SCHEMA_VERSION,
             strategy_id: StrategyId::Alt5,
             driver_mode: DriverMode::Extended,
             auto_connect: true,
@@ -667,5 +749,85 @@ mod tests {
         assert!(text.contains("fc00::/7"));
         assert!(text.contains("fe80::/10"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_vpn_exclude_ipset_fails_when_target_dir_is_a_file() {
+        let dir = temp_dir("ipset_file_collision");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let file_instead_of_dir = dir.join("not-a-dir");
+        fs::write(&file_instead_of_dir, b"x").expect("write file");
+        assert!(ensure_vpn_exclude_ipset_in(&file_instead_of_dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_or_unknown_field_settings_preserve_original_and_create_backup() {
+        for (name, payload) in [
+            ("corrupt_json", "{invalid json"),
+            (
+                "unknown_field",
+                r#"{"strategy_id":"alt4","future_flag":123}"#,
+            ),
+        ] {
+            let path = temp_settings_file(name);
+            let parent = path.parent().expect("parent");
+            fs::create_dir_all(parent).expect("mkdir parent");
+            fs::write(&path, payload).expect("write bad settings");
+            let loaded = load_settings_state_from(&path);
+            assert!(
+                loaded.existed_on_disk,
+                "{name} must keep existed_on_disk=true"
+            );
+            assert!(loaded.warning.is_some(), "{name} must emit warning");
+            assert_eq!(fs::read_to_string(&path).expect("read back"), payload);
+
+            let has_backup = fs::read_dir(parent)
+                .expect("read_dir")
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("settings.json.bak-")
+                });
+            assert!(has_backup, "{name} must create backup copy");
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn legacy_v023_and_v026_settings_migrate_to_schema_v2() {
+        let path = temp_settings_file("migrate_v026");
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).expect("mkdir parent");
+        }
+        let legacy = r##"{
+            "strategy_id": "alt4",
+            "driver_mode": "extended",
+            "auto_connect": true,
+            "minimize_to_tray": true,
+            "start_minimized": false,
+            "game_filter": true,
+            "use_youtube_hostlist": false,
+            "auto_pause_on_vpn": true,
+            "theme": "light",
+            "accent_color": "#10b981",
+            "onboarding_completed_version": "0.2.6",
+            "intro_shown_install_id": "inst-026",
+            "initial_benchmark_completed": true
+        }"##;
+        fs::write(&path, legacy).expect("write legacy");
+        let loaded = load_settings_state_from(&path);
+        assert!(loaded.warning.is_none());
+        assert!(loaded.existed_on_disk);
+        assert_eq!(
+            loaded.settings.schema_version,
+            crate::models::SETTINGS_SCHEMA_VERSION
+        );
+        assert_eq!(loaded.settings.strategy_id, StrategyId::Alt4);
+        assert_eq!(loaded.settings.accent_color, "#10b981");
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }

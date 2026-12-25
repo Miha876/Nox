@@ -20,6 +20,8 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
         uses: swatinem/rust-cache@v2
@@ -52,8 +54,13 @@ jobs:
           }
           Write-Host "Version check OK: $tauriVer (BOM verified)"
 
+      - name: Check formatting and Clippy
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+
       - name: Run Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
       - name: Run installer cleanup tests
         shell: pwsh
@@ -65,5 +72,11 @@ jobs:
           & $testExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Check UI JavaScript syntax
-        run: node --check ui/app.js
+      - name: Check UI JavaScript syntax and frontend regression tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          node --check ui/app.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/frontend-regression.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

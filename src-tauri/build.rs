@@ -62,13 +62,62 @@ fn ensure_file_bytes(path: &Path, bytes: &[u8]) {
 
 fn generate_app_icons(manifest_dir: &Path) {
     let icons_dir = manifest_dir.join("icons");
-    let png_32 = icon_gen::encode_png(32, 32, &icon_gen::render_rgba(32, icon_gen::IconStyle::Active));
-    let png_128 = icon_gen::encode_png(128, 128, &icon_gen::render_rgba(128, icon_gen::IconStyle::Active));
+    let png_32 = icon_gen::encode_png(
+        32,
+        32,
+        &icon_gen::render_rgba(32, icon_gen::IconStyle::Active),
+    );
+    let png_128 = icon_gen::encode_png(
+        128,
+        128,
+        &icon_gen::render_rgba(128, icon_gen::IconStyle::Active),
+    );
     let ico = icon_gen::encode_ico(icon_gen::IconStyle::Active);
 
     ensure_file_bytes(&icons_dir.join("32x32.png"), &png_32);
     ensure_file_bytes(&icons_dir.join("128x128.png"), &png_128);
     ensure_file_bytes(&icons_dir.join("icon.ico"), &ico);
+}
+
+fn is_valid_embedded_manifest_json(raw: &str) -> Result<(), String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| "root value must be a JSON object".to_string())?;
+    let commit = obj
+        .get("bundle_commit")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if commit.len() < 7 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bundle_commit must be a valid hex commit hash".to_string());
+    }
+    let files = obj
+        .get("files")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "files must be a non-empty JSON array".to_string())?;
+    if files.is_empty() {
+        return Err("files array must not be empty".to_string());
+    }
+    for (idx, item) in files.iter().enumerate() {
+        let entry = item
+            .as_object()
+            .ok_or_else(|| format!("files[{idx}] must be an object"))?;
+        let rel = entry.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let sha = entry.get("sha256").and_then(|v| v.as_str()).unwrap_or("");
+        let size = entry.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        if rel.is_empty() || rel.contains("..") {
+            return Err(format!("files[{idx}].path is invalid"));
+        }
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("files[{idx}].sha256 must be 64 hex chars"));
+        }
+        if size == 0 {
+            return Err(format!("files[{idx}].size must be > 0"));
+        }
+    }
+    Ok(())
 }
 
 fn prepare_embedded_manifest(manifest_dir: &Path) {
@@ -82,13 +131,10 @@ fn prepare_embedded_manifest(manifest_dir: &Path) {
     if src_manifest.is_file() {
         let content =
             fs::read_to_string(&src_manifest).expect("failed to read embedded_manifest.json");
-        let trimmed = content.trim();
-        let valid = !trimmed.is_empty()
-            && trimmed != "null"
-            && trimmed.contains("\"bundle_commit\"")
-            && trimmed.contains("\"files\"");
-        if is_release && !valid {
-            panic!("Release build requires a valid src-tauri/embedded_manifest.json containing bundle_commit and files.");
+        if let Err(reason) = is_valid_embedded_manifest_json(&content) {
+            if is_release {
+                panic!("Release build requires a valid src-tauri/embedded_manifest.json: {reason}");
+            }
         }
         fs::write(&dst, content).expect("failed to copy embedded_manifest.json into OUT_DIR");
     } else if is_release {
@@ -104,7 +150,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NOX_EMBED_UAC_MANIFEST");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"));
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"));
     generate_app_icons(&manifest_dir);
     prepare_embedded_manifest(&manifest_dir);
 

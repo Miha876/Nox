@@ -16,10 +16,12 @@ use crate::config;
 use crate::integrity::{resolve_engine_dir, verify_engine_integrity};
 use crate::models::{
     normalize_accent_color, BenchmarkProgress, BenchmarkReport, DriverMode, EngineStatus,
-    IntegrityReport, LogEntry, Settings, StateSnapshot, StrategyId, StrategyTestResult, ThemeMode,
-    UpdateInfo,
+    IntegrityReport, LogEntry, Settings, StateSnapshot, StrategyId, StrategyInfo,
+    StrategyTestResult, ThemeMode, UpdateInfo,
 };
-use crate::strategies::{all_strategies, build_winws2_args_with_exclude, clean_win_path, BUNDLE_COMMIT};
+use crate::strategies::{
+    all_strategies, build_winws2_args_with_exclude, clean_win_path, BUNDLE_COMMIT,
+};
 use crate::tray;
 use crate::updater;
 use crate::vpn;
@@ -174,6 +176,8 @@ struct OwnedProcess {
     stopping: Arc<AtomicBool>,
     _job: Option<JobHandle>,
 }
+
+type BenchmarkSpawnInfo = (u32, u64, Arc<Mutex<Vec<String>>>);
 
 struct LogStore {
     next_id: u64,
@@ -436,8 +440,33 @@ pub struct AppState {
     process: Arc<Mutex<Option<OwnedProcess>>>,
     logs: Arc<Mutex<LogStore>>,
     benchmark_cancel: Arc<AtomicBool>,
+    update_in_progress: Arc<AtomicBool>,
     engine_op_lock: Arc<Mutex<()>>,
     settings_persist_lock: Arc<Mutex<()>>,
+}
+
+struct UpdateInProgressGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl UpdateInProgressGuard {
+    fn acquire(flag: &Arc<AtomicBool>) -> Result<Self, String> {
+        if flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("Обновление Nox уже выполняется — дождитесь завершения".to_string());
+        }
+        Ok(Self {
+            flag: Arc::clone(flag),
+        })
+    }
+}
+
+impl Drop for UpdateInProgressGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
 }
 
 struct BenchmarkRunGuard {
@@ -518,6 +547,7 @@ impl AppState {
             process: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(LogStore::new())),
             benchmark_cancel: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
             engine_op_lock: Arc::new(Mutex::new(())),
             settings_persist_lock: Arc::new(Mutex::new(())),
         };
@@ -571,10 +601,7 @@ impl AppState {
     }
 
     pub fn snapshot(&self) -> StateSnapshot {
-        self.inner
-            .lock()
-            .expect("runtime lock poisoned")
-            .snapshot()
+        self.inner.lock().expect("runtime lock poisoned").snapshot()
     }
 
     pub fn should_minimize_to_tray(&self) -> bool {
@@ -629,7 +656,11 @@ impl AppState {
     }
 
     pub fn clear_logs(&self) {
-        self.logs.lock().expect("logs lock poisoned").entries.clear();
+        self.logs
+            .lock()
+            .expect("logs lock poisoned")
+            .entries
+            .clear();
     }
 
     pub fn push_log(
@@ -759,8 +790,9 @@ impl AppState {
         }
 
         if cfg!(windows) && !is_elevated {
-            let msg = "Для запуска winws2 и драйвера WinDivert требуются права администратора (UAC)"
-                .to_string();
+            let msg =
+                "Для запуска winws2 и драйвера WinDivert требуются права администратора (UAC)"
+                    .to_string();
             return self.fail_start(app, msg, None);
         }
 
@@ -784,15 +816,21 @@ impl AppState {
         }
 
         let ipset_exclude = match config::ensure_vpn_exclude_ipset() {
-            Ok(p) => Some(p),
+            Ok(p) => p,
             Err(e) => {
-                self.push_log(app, "sys", "warn", "VPN", e);
-                None
+                return self.fail_start(
+                    app,
+                    format!(
+                        "Не удалось подготовить файл исключений VPN ({}): {e}. Запуск отменён для безопасной совместимости с VPN.",
+                        config::VPN_EXCLUDE_IPSET_FILENAME
+                    ),
+                    None,
+                );
             }
         };
 
         let winws2_exe = engine_dir.join("winws2.exe");
-        let args = build_winws2_args_with_exclude(&engine_dir, &settings, ipset_exclude.as_deref());
+        let args = build_winws2_args_with_exclude(&engine_dir, &settings, Some(&ipset_exclude));
 
         self.push_log(
             app,
@@ -830,11 +868,11 @@ impl AppState {
         let job = match attach_child_to_job(&child) {
             Ok(j) => Some(j),
             Err(job_err) => {
-                let kill_note = match terminate_child_with_timeout(&mut child, Duration::from_secs(2))
-                {
-                    Ok(()) => String::new(),
-                    Err(k_err) => format!("; завершение дочернего процесса: {k_err}"),
-                };
+                let kill_note =
+                    match terminate_child_with_timeout(&mut child, Duration::from_secs(2)) {
+                        Ok(()) => String::new(),
+                        Err(k_err) => format!("; завершение дочернего процесса: {k_err}"),
+                    };
                 return self.fail_start(
                     app,
                     format!(
@@ -1023,7 +1061,8 @@ impl AppState {
                 let code_str = code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "неизвестно".to_string());
-                let msg = format!("Процесс winws2 (PID {pid}) неожиданно завершился (код {code_str})");
+                let msg =
+                    format!("Процесс winws2 (PID {pid}) неожиданно завершился (код {code_str})");
                 {
                     let mut st = state.inner.lock().expect("runtime lock poisoned");
                     if st.generation != generation {
@@ -1174,29 +1213,40 @@ impl AppState {
                     );
                     let _ = state.start_engine_inner(&app);
                 }
-                (EngineStatus::Paused, Some(vpn_name)) => {
-                    if prev_vpn.as_deref() != Some(vpn_name.as_str()) {
-                        let mut st = state
-                            .inner
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        st.active_vpn_name = Some(vpn_name);
-                        drop(st);
-                        state.emit_state(&app);
-                    }
+                (EngineStatus::Paused, Some(vpn_name))
+                    if prev_vpn.as_deref() != Some(vpn_name.as_str()) =>
+                {
+                    let mut st = state
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    st.active_vpn_name = Some(vpn_name);
+                    drop(st);
+                    state.emit_state(&app);
                 }
                 _ => {}
             }
         });
     }
 
-    /// Тихая гарантированная остановка собственного процесса при завершении Nox.
-    pub fn shutdown_sync(&self) {
+    /// Тихая синхронизированная остановка собственного процесса при завершении Nox.
+    pub fn shutdown_sync(&self) -> Result<(), String> {
         self.benchmark_cancel.store(true, Ordering::SeqCst);
-        let _ = self.stop_child_only();
+        let _op = self
+            .engine_op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match self.stop_child_only() {
+            Ok(_) => Ok(()),
+            Err(_first_err) => self.stop_child_only().map(|_| ()),
+        }
     }
 
     fn stop_child_only(&self) -> Result<Option<u32>, String> {
+        self.stop_child_only_with_timeout(Duration::from_secs(3))
+    }
+
+    fn stop_child_only_with_timeout(&self, timeout: Duration) -> Result<Option<u32>, String> {
         let taken = {
             let mut slot = self.process.lock().expect("process lock poisoned");
             slot.take()
@@ -1205,17 +1255,31 @@ impl AppState {
         if let Some(OwnedProcess {
             mut child,
             pid,
+            generation,
             stopping,
             _job,
-            ..
         }) = taken
         {
             stopping.store(true, Ordering::SeqCst);
-            // Закрываем Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), затем проверяем выход
+            // Закрываем Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), затем проверяем выход.
             drop(_job);
-            match terminate_child_with_timeout(&mut child, Duration::from_secs(3)) {
+            match terminate_child_with_timeout(&mut child, timeout) {
                 Ok(()) => Ok(Some(pid)),
-                Err(e) => Err(format!("Процесс winws2 (PID {pid}) не удалось остановить: {e}")),
+                Err(e) => {
+                    // ВАЖНО: возвращаем процесс обратно в слот до подтверждения завершения,
+                    // чтобы Nox не потерял контроль и не запустил второй экземпляр winws2.exe.
+                    let mut slot = self.process.lock().expect("process lock poisoned");
+                    *slot = Some(OwnedProcess {
+                        child,
+                        pid,
+                        generation,
+                        stopping,
+                        _job: None,
+                    });
+                    Err(format!(
+                        "Процесс winws2 (PID {pid}) не удалось остановить: {e}"
+                    ))
+                }
             }
         } else {
             Ok(None)
@@ -1390,7 +1454,14 @@ impl AppState {
                 "sys",
                 "sys",
                 "параметр",
-                format!("{label}: {}", if value { "включено" } else { "выключено" }),
+                format!(
+                    "{label}: {}",
+                    if value {
+                        "включено"
+                    } else {
+                        "выключено"
+                    }
+                ),
             );
 
             if changed && restart_needed {
@@ -1412,7 +1483,14 @@ impl AppState {
             "sys",
             "sys",
             "параметр",
-            format!("{label}: {}", if value { "включено" } else { "выключено" }),
+            format!(
+                "{label}: {}",
+                if value {
+                    "включено"
+                } else {
+                    "выключено"
+                }
+            ),
         );
 
         if flag_name == "auto_pause_on_vpn" && !self.is_benchmark_running() {
@@ -1544,10 +1622,12 @@ impl AppState {
         self.ensure_not_benchmarking()?;
 
         let (_, was_active) = self.persist_settings(|st| {
-            let mut defaults = Settings::default();
-            defaults.onboarding_completed_version = st.settings.onboarding_completed_version.clone();
-            defaults.intro_shown_install_id = st.settings.intro_shown_install_id.clone();
-            defaults.initial_benchmark_completed = st.settings.initial_benchmark_completed;
+            let defaults = Settings {
+                onboarding_completed_version: st.settings.onboarding_completed_version.clone(),
+                intro_shown_install_id: st.settings.intro_shown_install_id.clone(),
+                initial_benchmark_completed: st.settings.initial_benchmark_completed,
+                ..Settings::default()
+            };
             let active = matches!(st.status, EngineStatus::Active | EngineStatus::Connecting);
             Ok((defaults, active))
         })?;
@@ -1781,9 +1861,7 @@ impl AppState {
                     .first()
                     .cloned()
                     .unwrap_or_else(|| "Нарушена целостность комплекта winws2".to_string());
-                fatal_error = Some(format!(
-                    "Тест заблокирован проверкой целостности: {detail}"
-                ));
+                fatal_error = Some(format!("Тест заблокирован проверкой целостности: {detail}"));
             } else if base_settings.auto_pause_on_vpn {
                 if let Some(vpn_name) = vpn::detect_active_vpn(base_settings.game_filter) {
                     fatal_error = Some(format!(
@@ -1797,7 +1875,10 @@ impl AppState {
             match config::ensure_vpn_exclude_ipset() {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    self.push_log(app, "sys", "warn", "VPN", e);
+                    fatal_error = Some(format!(
+                        "Не удалось подготовить файл исключений VPN ({}): {e}. Тест остановлен для безопасной совместимости с VPN.",
+                        config::VPN_EXCLUDE_IPSET_FILENAME
+                    ));
                     None
                 }
             }
@@ -1853,10 +1934,14 @@ impl AppState {
                         let app_ref = app.clone();
                         let strat_id = strat.id;
                         let strat_name = strat.name.to_string();
+                        let watch_vpn = base_settings.auto_pause_on_vpn;
+                        let game_filter = base_settings.game_filter;
 
-                        let strat_result = benchmark::probe_all_targets_for_strategy(
+                        let (strat_result, mid_probe_vpn) = probe_strategy_with_vpn_monitor(
                             strat,
                             &self.benchmark_cancel,
+                            watch_vpn,
+                            move || vpn::detect_active_vpn(game_filter),
                             move |done_targets| {
                                 let sub_units = idx * TOTAL_TARGETS_COUNT + done_targets;
                                 let total_units = total_strategies * TOTAL_TARGETS_COUNT;
@@ -1881,9 +1966,19 @@ impl AppState {
 
                         let mid_probe_exit = self.check_benchmark_child_exited(bench_gen);
 
-                        // Останавливаем собственный тестовый winws2 перед следующим профилем
+                        // Останавливаем собственный тестовый winws2 перед следующим профилем;
+                        // при неудачной остановке немедленно прерываем тест и не запускаем следующий процесс.
                         if let Err(stop_err) = self.stop_child_only() {
-                            self.push_log(app, "core", "warn", "тест ALT", stop_err);
+                            self.push_log(app, "core", "err", "тест ALT", stop_err.clone());
+                            fatal_error = Some(stop_err);
+                            break;
+                        }
+
+                        if let Some(vpn_name) = mid_probe_vpn {
+                            fatal_error = Some(format!(
+                                "Во время теста подключился {vpn_name} — подбор стратегии прерван, чтобы не мешать VPN."
+                            ));
+                            break;
                         }
 
                         if !self.benchmark_cancel.load(Ordering::SeqCst) {
@@ -1910,19 +2005,9 @@ impl AppState {
                                     "тест ALT",
                                     format!("{}: {err_msg}", strat.name),
                                 );
-                                results.push(benchmark::failed_engine_strategy_result(strat, err_msg));
+                                results
+                                    .push(benchmark::failed_engine_strategy_result(strat, err_msg));
                             } else {
-                                let active_vpn = if base_settings.auto_pause_on_vpn {
-                                    vpn::detect_active_vpn(base_settings.game_filter)
-                                } else {
-                                    None
-                                };
-                                if let Some(vpn_name) = active_vpn {
-                                    fatal_error = Some(format!(
-                                        "Во время теста подключился {vpn_name} — подбор стратегии прерван, чтобы не мешать VPN."
-                                    ));
-                                    break;
-                                }
                                 let ms_text = strat_result
                                     .avg_priority_http_ms
                                     .or(strat_result.avg_http_ms)
@@ -1956,7 +2041,9 @@ impl AppState {
                     }
                     Err(err_msg) => {
                         if let Err(stop_err) = self.stop_child_only() {
-                            self.push_log(app, "core", "warn", "тест ALT", stop_err);
+                            self.push_log(app, "core", "err", "тест ALT", stop_err.clone());
+                            fatal_error = Some(stop_err);
+                            break;
                         }
                         if !self.benchmark_cancel.load(Ordering::SeqCst) {
                             self.push_log(
@@ -1983,7 +2070,10 @@ impl AppState {
 
         // Гарантированно останавливаем собственный тестовый процесс winws2
         if let Err(stop_err) = self.stop_child_only() {
-            self.push_log(app, "core", "warn", "тест ALT", stop_err);
+            self.push_log(app, "core", "err", "тест ALT", stop_err.clone());
+            if fatal_error.is_none() {
+                fatal_error = Some(stop_err);
+            }
         }
 
         let cancelled = self.benchmark_cancel.load(Ordering::SeqCst);
@@ -2018,6 +2108,8 @@ impl AppState {
         );
 
         let mut applied = false;
+        let mut saved_winner = false;
+        let mut paused_by_vpn = false;
         let mut restored_previous = false;
         let mut final_winner_id = winner_id;
 
@@ -2026,7 +2118,7 @@ impl AppState {
 
             if post_action.auto_apply_winner {
                 let best_id = post_action.target_strategy_after_run;
-                if let Err(e) = self.persist_settings(|st| {
+                match self.persist_settings(|st| {
                     let mut next = st.settings.clone();
                     next.strategy_id = best_id;
                     if post_action.persist_first_run_completion {
@@ -2035,33 +2127,62 @@ impl AppState {
                     }
                     Ok((next, ()))
                 }) {
-                    self.push_log(
-                        app,
-                        "sys",
-                        "warn",
-                        "конфиг",
-                        format!("Не удалось сохранить выбранную стратегию: {e}"),
-                    );
-                    let mut st = self.inner.lock().expect("runtime lock poisoned");
-                    st.settings.strategy_id = best_id;
-                    if post_action.persist_first_run_completion {
-                        st.settings.initial_benchmark_completed = true;
-                        st.settings.onboarding_completed_version = Some(APP_VERSION.to_string());
+                    Ok(_) => {
+                        saved_winner = true;
+                    }
+                    Err(e) => {
+                        self.push_log(
+                            app,
+                            "sys",
+                            "err",
+                            "конфиг",
+                            format!("Не удалось сохранить выбранную стратегию: {e}"),
+                        );
+                        if fatal_error.is_none() {
+                            fatal_error =
+                                Some(format!("Не удалось сохранить выбранную стратегию: {e}"));
+                        }
+                        let mut st = self.inner.lock().expect("runtime lock poisoned");
+                        st.settings.strategy_id = best_id;
+                        if post_action.persist_first_run_completion {
+                            st.settings.initial_benchmark_completed = true;
+                            st.settings.onboarding_completed_version =
+                                Some(APP_VERSION.to_string());
+                        }
                     }
                 }
 
                 match self.start_engine_inner(app) {
-                    Ok(_) => {
-                        applied = true;
-                        self.push_log(
-                            app,
-                            "sys",
-                            "ok",
-                            "тест ALT",
+                    Ok(snap) => {
+                        paused_by_vpn = snap.status == EngineStatus::Paused;
+                        applied = saved_winner && snap.status == EngineStatus::Active;
+                        let log_msg = if applied {
                             format!(
                                 "Лучшая стратегия {} сохранена и применена",
                                 best_id.display_name()
-                            ),
+                            )
+                        } else if paused_by_vpn && saved_winner {
+                            format!(
+                                "Лучшая стратегия {} сохранена, но движок на паузе из-за активного VPN",
+                                best_id.display_name()
+                            )
+                        } else if paused_by_vpn {
+                            format!(
+                                "Лучшая стратегия {} выбрана, но не сохранена на диск; движок на паузе (VPN)",
+                                best_id.display_name()
+                            )
+                        } else {
+                            format!(
+                                "Лучшая стратегия {} выбрана, но не удалось подтвердить сохранение или запуск",
+                                best_id.display_name()
+                            )
+                        };
+                        self.push_log(
+                            app,
+                            "sys",
+                            if applied { "ok" } else { "warn" },
+                            "тест ALT",
+                            log_msg,
                         );
                     }
                     Err(e) => {
@@ -2077,38 +2198,56 @@ impl AppState {
                             ),
                         );
                         final_winner_id = None;
-                        restored_previous = true;
-                        if self
+                        saved_winner = false;
+                        let restore_saved = self
                             .persist_settings(|st| {
                                 let mut next = st.settings.clone();
                                 next.strategy_id = prev_strategy;
                                 Ok((next, ()))
                             })
-                            .is_err()
-                        {
+                            .is_ok();
+                        if !restore_saved {
                             let mut st = self.inner.lock().expect("runtime lock poisoned");
                             st.settings.strategy_id = prev_strategy;
                         }
-                        if prev_was_active {
-                            let _ = self.start_engine_inner(app);
+                        let restore_engine_ok = if prev_was_active {
+                            self.start_engine_inner(app).is_ok()
                         } else {
-                            let _ = self.stop_engine_inner(app);
+                            self.stop_engine_inner(app).is_ok()
+                        };
+                        restored_previous = restore_saved && restore_engine_ok;
+                        if !restored_previous {
+                            self.push_log(
+                                app,
+                                "core",
+                                "err",
+                                "тест ALT",
+                                format!(
+                                    "Не удалось полностью восстановить прежний профиль {}",
+                                    prev_strategy.display_name()
+                                ),
+                            );
                         }
                     }
                 }
             } else {
-                restored_previous = post_action.restore_previous;
+                let mut restore_saved = true;
                 if post_action.persist_first_run_completion {
-                    if self
-                        .persist_settings(|st| {
-                            let mut next = st.settings.clone();
-                            next.strategy_id = prev_strategy;
-                            next.initial_benchmark_completed = true;
-                            next.onboarding_completed_version = Some(APP_VERSION.to_string());
-                            Ok((next, ()))
-                        })
-                        .is_err()
-                    {
+                    if let Err(e) = self.persist_settings(|st| {
+                        let mut next = st.settings.clone();
+                        next.strategy_id = prev_strategy;
+                        next.initial_benchmark_completed = true;
+                        next.onboarding_completed_version = Some(APP_VERSION.to_string());
+                        Ok((next, ()))
+                    }) {
+                        restore_saved = false;
+                        self.push_log(
+                            app,
+                            "sys",
+                            "err",
+                            "конфиг",
+                            format!("Не удалось сохранить восстановленный профиль: {e}"),
+                        );
                         let mut st = self.inner.lock().expect("runtime lock poisoned");
                         st.settings.strategy_id = prev_strategy;
                         st.settings.initial_benchmark_completed = true;
@@ -2119,14 +2258,51 @@ impl AppState {
                     st.settings.strategy_id = prev_strategy;
                 }
 
-                if post_action.should_start_engine {
-                    let _ = self.start_engine_inner(app);
+                // Не запускаем движок против намерения пользователя или если во время теста подключился VPN.
+                let restore_engine_ok = if post_action.should_start_engine {
+                    match self.start_engine_inner(app) {
+                        Ok(snap) => {
+                            paused_by_vpn = snap.status == EngineStatus::Paused;
+                            true
+                        }
+                        Err(e) => {
+                            self.push_log(
+                                app,
+                                "core",
+                                "err",
+                                "тест ALT",
+                                format!(
+                                    "Не удалось перезапустить профиль {}: {e}",
+                                    prev_strategy.display_name()
+                                ),
+                            );
+                            false
+                        }
+                    }
                 } else {
-                    let _ = self.stop_engine_inner(app);
-                }
+                    match self.stop_engine_inner(app) {
+                        Ok(_) => true,
+                        Err(e) => {
+                            self.push_log(
+                                app,
+                                "core",
+                                "err",
+                                "тест ALT",
+                                format!("Не удалось остановить движок после теста: {e}"),
+                            );
+                            false
+                        }
+                    }
+                };
+                restored_previous =
+                    post_action.restore_previous && restore_saved && restore_engine_ok;
 
                 if let Some(best_id) = final_winner_id {
-                    let active_note = if post_action.should_start_engine {
+                    let active_note = if !restored_previous {
+                        " (ошибка восстановления)"
+                    } else if paused_by_vpn {
+                        " (на паузе из-за VPN)"
+                    } else if post_action.should_start_engine {
                         " (обход снова запущен)"
                     } else {
                         ""
@@ -2134,7 +2310,7 @@ impl AppState {
                     self.push_log(
                         app,
                         "sys",
-                        "ok",
+                        if restored_previous { "ok" } else { "warn" },
                         "тест ALT",
                         format!(
                             "Рекомендована стратегия {} (по HTTPS); восстановлен прежний профиль {}{active_note}",
@@ -2145,8 +2321,13 @@ impl AppState {
                 } else {
                     let reason = if cancelled {
                         format!(
-                            "Тест отменён; восстановлен прежний профиль {}",
-                            prev_strategy.display_name()
+                            "Тест отменён; восстановление профиля {}: {}",
+                            prev_strategy.display_name(),
+                            if restored_previous {
+                                "OK"
+                            } else {
+                                "ошибка"
+                            }
                         )
                     } else if let Some(ref err) = fatal_error {
                         err.clone()
@@ -2169,6 +2350,8 @@ impl AppState {
                 winner_id: final_winner_id,
                 winner_name: final_winner_id.map(|id| id.display_name().to_string()),
                 applied,
+                saved_winner,
+                paused_by_vpn,
                 restored_previous,
                 previous_strategy_id: prev_strategy,
                 previous_was_active: prev_was_active,
@@ -2197,7 +2380,7 @@ impl AppState {
         engine_dir: &Path,
         test_settings: &Settings,
         ipset_exclude: Option<&Path>,
-    ) -> Result<(u32, u64, Arc<Mutex<Vec<String>>>), String> {
+    ) -> Result<BenchmarkSpawnInfo, String> {
         self.stop_child_only()?;
 
         let winws2_exe = engine_dir.join("winws2.exe");
@@ -2224,11 +2407,11 @@ impl AppState {
         let job = match attach_child_to_job(&child) {
             Ok(j) => Some(j),
             Err(job_err) => {
-                let kill_note = match terminate_child_with_timeout(&mut child, Duration::from_secs(2))
-                {
-                    Ok(()) => String::new(),
-                    Err(k_err) => format!("; завершение дочернего процесса: {k_err}"),
-                };
+                let kill_note =
+                    match terminate_child_with_timeout(&mut child, Duration::from_secs(2)) {
+                        Ok(()) => String::new(),
+                        Err(k_err) => format!("; завершение дочернего процесса: {k_err}"),
+                    };
                 return Err(format!(
                     "Не удалось привязать winws2 к Windows Job Object: {job_err}{kill_note}"
                 ));
@@ -2347,8 +2530,11 @@ impl AppState {
         }
     }
 
-    /// Скачивает официальный установщик найденного обновления, проверяет SHA-256 и запускает его.
+    /// Скачивает официальный установщик найденного обновления, проверяет SHA-256 и
+    /// аттестацию GitHub Build Provenance, затем запускает его.
+    /// Серверная блокировка `update_in_progress` исключает параллельный запуск двух установщиков.
     pub fn install_available_update(&self, app: &AppHandle) -> Result<(), String> {
+        let _update_guard = UpdateInProgressGuard::acquire(&self.update_in_progress)?;
         let info = self
             .available_update()
             .ok_or_else(|| "Информация о новом релизе не найдена".to_string())?;
@@ -2359,7 +2545,7 @@ impl AppState {
             "sys",
             "обновление",
             format!(
-                "Скачивание Nox v{} и проверка SHA-256…",
+                "Скачивание Nox v{}, проверка SHA-256 и аттестации GitHub…",
                 info.latest_version
             ),
         );
@@ -2378,7 +2564,7 @@ impl AppState {
             "ok",
             "обновление",
             format!(
-                "SHA-256 подтверждён, запущен {} — закрываем Nox для обновления",
+                "SHA-256 и аттестация подтверждены, запущен {} — закрываем Nox для обновления",
                 installer_path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -2386,9 +2572,64 @@ impl AppState {
             ),
         );
 
-        self.shutdown_sync();
+        if let Err(err) = self.shutdown_sync() {
+            self.push_log(app, "core", "warn", "обновление", err);
+        }
         Ok(())
     }
+}
+
+/// Выполняет проверку стратегии с фоновым наблюдателем VPN, который прерывает замер
+/// сразу при подключении VPN (не дожидаясь завершения всех 16 целей).
+fn probe_strategy_with_vpn_monitor<F, D>(
+    strategy: &StrategyInfo,
+    external_cancel: &AtomicBool,
+    watch_vpn: bool,
+    mut detect_vpn: D,
+    on_target_done: F,
+) -> (StrategyTestResult, Option<String>)
+where
+    F: Fn(usize) + Sync,
+    D: FnMut() -> Option<String> + Send,
+{
+    let local_cancel = Arc::new(AtomicBool::new(external_cancel.load(Ordering::SeqCst)));
+    let watcher_done = Arc::new(AtomicBool::new(false));
+    let detected_vpn: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    let result = thread::scope(|scope| {
+        let local_cancel_w = Arc::clone(&local_cancel);
+        let watcher_done_w = Arc::clone(&watcher_done);
+        let detected_vpn_w = Arc::clone(&detected_vpn);
+
+        let watcher = scope.spawn(move || {
+            while !watcher_done_w.load(Ordering::SeqCst) {
+                if external_cancel.load(Ordering::SeqCst) {
+                    local_cancel_w.store(true, Ordering::SeqCst);
+                    break;
+                }
+                if watch_vpn {
+                    if let Some(name) = detect_vpn() {
+                        *detected_vpn_w.lock().unwrap_or_else(|p| p.into_inner()) = Some(name);
+                        local_cancel_w.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+
+        let res =
+            benchmark::probe_all_targets_for_strategy(strategy, &local_cancel, on_target_done);
+        watcher_done.store(true, Ordering::SeqCst);
+        let _ = watcher.join();
+        res
+    });
+
+    let vpn_hit = detected_vpn
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    (result, vpn_hit)
 }
 
 fn now_epoch_ms() -> u64 {
@@ -2489,11 +2730,13 @@ mod tests {
 
     #[test]
     fn reinstall_triggers_intro_separately_from_saved_benchmark_completion() {
-        let mut settings = Settings::default();
-        settings.strategy_id = StrategyId::Alt4;
-        settings.onboarding_completed_version = Some("0.2.0".to_string());
-        settings.intro_shown_install_id = Some("inst-old".to_string());
-        settings.initial_benchmark_completed = true;
+        let settings = Settings {
+            strategy_id: StrategyId::Alt4,
+            onboarding_completed_version: Some("0.2.0".to_string()),
+            intro_shown_install_id: Some("inst-old".to_string()),
+            initial_benchmark_completed: true,
+            ..Settings::default()
+        };
 
         let new_install_id = effective_intro_install_id(Some("inst-new"), "0.2.1");
 
@@ -2524,8 +2767,8 @@ mod tests {
         assert!(!settings.game_filter);
         assert!(settings.use_youtube_hostlist);
 
-        let game_label =
-            apply_setting_flag(&mut settings, "game_filter", true).expect("game_filter should apply");
+        let game_label = apply_setting_flag(&mut settings, "game_filter", true)
+            .expect("game_filter should apply");
         assert_eq!(game_label, "Обход VPN (WireGuard)");
         assert!(settings.game_filter);
 
@@ -2568,8 +2811,7 @@ mod tests {
         );
 
         // Отменённый или неудачный ручной тест также восстанавливает ALT 4 и прежнюю активность
-        let cancelled_retest =
-            decide_benchmark_post_action(false, None, StrategyId::Alt4, true);
+        let cancelled_retest = decide_benchmark_post_action(false, None, StrategyId::Alt4, true);
         assert_eq!(
             cancelled_retest,
             BenchmarkPostAction {
@@ -2617,14 +2859,16 @@ mod tests {
 
     #[test]
     fn upgrade_preserves_working_alt4_extended_settings_and_blocks_first_run_auto_apply() {
-        let mut settings = Settings::default();
-        settings.strategy_id = StrategyId::Alt4;
-        settings.driver_mode = DriverMode::Extended;
-        settings.game_filter = true;
-        settings.use_youtube_hostlist = false;
-        settings.onboarding_completed_version = Some("0.2.1".to_string());
-        settings.intro_shown_install_id = Some("inst-021".to_string());
-        settings.initial_benchmark_completed = true;
+        let settings = Settings {
+            strategy_id: StrategyId::Alt4,
+            driver_mode: DriverMode::Extended,
+            game_filter: true,
+            use_youtube_hostlist: false,
+            onboarding_completed_version: Some("0.2.1".to_string()),
+            intro_shown_install_id: Some("inst-021".to_string()),
+            initial_benchmark_completed: true,
+            ..Settings::default()
+        };
 
         let new_install_id = effective_intro_install_id(Some("inst-022"), "0.2.2");
 
@@ -2712,5 +2956,124 @@ mod tests {
                 .any(|a| a.starts_with("--ipset-exclude=") && a.contains("ipset-exclude.txt")),
             "expected --ipset-exclude in args: {args:?}"
         );
+    }
+
+    #[test]
+    fn update_in_progress_guard_rejects_parallel_updates() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = UpdateInProgressGuard::acquire(&flag).expect("first update acquires lock");
+        assert!(
+            UpdateInProgressGuard::acquire(&flag).is_err(),
+            "parallel update must be rejected"
+        );
+        drop(first);
+        let second = UpdateInProgressGuard::acquire(&flag).expect("lock released on drop");
+        drop(second);
+    }
+
+    #[test]
+    fn stop_child_only_retains_process_on_timeout_until_reaped() {
+        let state = AppState {
+            inner: Arc::new(Mutex::new(RuntimeState {
+                status: EngineStatus::Active,
+                pid: None,
+                started_at_ms: None,
+                last_error: None,
+                last_exit_code: None,
+                is_elevated: false,
+                autostart_enabled: false,
+                settings: Settings::default(),
+                engine_dir: PathBuf::from("engine"),
+                integrity: IntegrityReport {
+                    ok: true,
+                    source: "test".to_string(),
+                    checked_files: 0,
+                    engine_dir: "engine".to_string(),
+                    bundle_commit: BUNDLE_COMMIT.to_string(),
+                    errors: vec![],
+                },
+                generation: 1,
+                benchmark_running: false,
+                effective_install_id: "test".to_string(),
+                has_saved_settings_on_boot: false,
+                intro_handled_in_session: true,
+                initial_benchmark_handled_in_session: true,
+                last_benchmark_report: None,
+                available_update: None,
+                desired_active: true,
+                active_vpn_name: None,
+            })),
+            process: Arc::new(Mutex::new(None)),
+            logs: Arc::new(Mutex::new(LogStore::new())),
+            benchmark_cancel: Arc::new(AtomicBool::new(false)),
+            update_in_progress: Arc::new(AtomicBool::new(false)),
+            engine_op_lock: Arc::new(Mutex::new(())),
+            settings_persist_lock: Arc::new(Mutex::new(())),
+        };
+
+        #[cfg(windows)]
+        let child = Command::new(benchmark::system32_exe("ping.exe"))
+            .args(["-n", "10", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+        #[cfg(not(windows))]
+        let child = Command::new("sleep")
+            .arg("10")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+
+        let pid = child.id();
+        {
+            let mut slot = state.process.lock().expect("lock");
+            *slot = Some(OwnedProcess {
+                child,
+                pid,
+                generation: 1,
+                stopping: Arc::new(AtomicBool::new(false)),
+                _job: None,
+            });
+        }
+
+        // При очень коротком таймауте дочерний процесс НЕ теряется, а остаётся в слоте.
+        let res = state.stop_child_only_with_timeout(Duration::from_millis(0));
+        if res.is_err() {
+            assert!(
+                state.has_running_process(),
+                "process slot must stay occupied when termination times out"
+            );
+        }
+        // Повторная остановка с нормальным таймаутом чисто завершает процесс.
+        let _ = state.stop_child_only_with_timeout(Duration::from_secs(3));
+        assert!(!state.has_running_process());
+    }
+
+    #[test]
+    fn vpn_monitor_detects_mid_probe_vpn_activation() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = AtomicUsize::new(0);
+        let cancel = AtomicBool::new(false);
+        let strat = &all_strategies()[0];
+        let (_res, vpn_hit) = probe_strategy_with_vpn_monitor(
+            strat,
+            &cancel,
+            true,
+            || {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n >= 1 {
+                    Some("Happ".to_string())
+                } else {
+                    None
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(vpn_hit.as_deref(), Some("Happ"));
     }
 }

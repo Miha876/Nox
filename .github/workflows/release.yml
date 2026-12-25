@@ -52,6 +52,8 @@ jobs:
       - name: Install Rust stable
         if: ${{ inputs.runner != 'self-hosted' }}
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
         if: ${{ inputs.runner != 'self-hosted' }}
@@ -88,8 +90,17 @@ jobs:
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "APP_VERSION=$tauriVer`n", $utf8NoBom)
           Write-Host "Validated release version: $tauriVer"
 
+      - name: Check formatting and Clippy
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
       - name: Run installer cleanup tests
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
@@ -101,15 +112,17 @@ jobs:
           & $testExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Check UI JavaScript syntax
+      - name: Check UI JavaScript syntax and frontend regression tests
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           if (Get-Command node -ErrorAction SilentlyContinue) {
             node --check ui/app.js
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node scripts/frontend-regression.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            Write-Host "node not installed on this runner; JS syntax is checked in CI (windows-latest)."
+            Write-Host "node not installed on this runner; JS checks run in CI (windows-latest)."
           }
 
       - name: Fetch pinned zapret-win-bundle and generate SHA-256 manifest
@@ -120,7 +133,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Nox release binary
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --locked
 
       - name: Build installer cleanup helper
         run: rustc --edition 2021 installer/cleanup.rs -O -o src-tauri/target/release/nox-cleanup.exe
@@ -157,7 +170,7 @@ jobs:
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "INSTALLER_SHA256=$hash`n", $utf8NoBom)
           Write-Host "Installer built: $installer (SHA-256: $hash)"
 
-      - name: Create or update GitHub Release
+      - name: Create or update draft GitHub Release
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -183,11 +196,14 @@ jobs:
           if ($exists) {
             gh release upload $tag $installer $sums --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title "Nox $tag" --notes-file $notesPath --draft
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             gh release create $tag $installer $sums `
               --title "Nox $tag" `
               --notes-file $notesPath `
-              --target $env:GITHUB_SHA
+              --target $env:GITHUB_SHA `
+              --draft
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -197,3 +213,13 @@ jobs:
           subject-path: |
             dist/Nox-Setup-*-x64.exe
             dist/SHA256SUMS.txt
+
+      - name: Publish attested GitHub Release
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "v$env:APP_VERSION"
+          gh release edit $tag --draft=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

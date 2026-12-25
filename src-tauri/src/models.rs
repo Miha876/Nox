@@ -115,6 +115,13 @@ impl ThemeMode {
 /// Базовый цвет акцента Crystal Lens (оригинальный фиолетовый Nox).
 pub const DEFAULT_ACCENT_COLOR: &str = "#8b5cf6";
 
+/// Текущая версия схемы `settings.json`.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+
+fn legacy_schema_version() -> u32 {
+    1
+}
+
 fn default_accent_color() -> String {
     DEFAULT_ACCENT_COLOR.to_string()
 }
@@ -138,6 +145,7 @@ fn default_true() -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SettingsWire")]
 pub struct Settings {
+    pub schema_version: u32,
     pub strategy_id: StrategyId,
     pub driver_mode: DriverMode,
     pub auto_connect: bool,
@@ -156,11 +164,14 @@ pub struct Settings {
     pub initial_benchmark_completed: bool,
 }
 
-/// Промежуточная схема десериализации `settings.json` для обратной совместимости с v0.2.2,
-/// где присутствовал флаг `discord_voice_flowseal`. Сохраняет защиту `deny_unknown_fields`.
+/// Промежуточная схема десериализации `settings.json` для обратной совместимости с v0.2.2–v0.2.6,
+/// где присутствовал флаг `discord_voice_flowseal` или отсутствовал `schema_version`.
+/// Сохраняет защиту `deny_unknown_fields`.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SettingsWire {
+    #[serde(default = "legacy_schema_version")]
+    schema_version: u32,
     strategy_id: StrategyId,
     driver_mode: DriverMode,
     auto_connect: bool,
@@ -186,6 +197,7 @@ impl Default for SettingsWire {
     fn default() -> Self {
         let d = Settings::default();
         Self {
+            schema_version: legacy_schema_version(),
             strategy_id: d.strategy_id,
             driver_mode: d.driver_mode,
             auto_connect: d.auto_connect,
@@ -206,7 +218,10 @@ impl Default for SettingsWire {
 
 impl From<SettingsWire> for Settings {
     fn from(wire: SettingsWire) -> Self {
+        // Миграция схем v1 (0.2.1–0.2.6) -> v2 (0.2.7+): сохраняем все значения пользователя.
+        let migrated_schema = wire.schema_version.max(SETTINGS_SCHEMA_VERSION);
         Self {
+            schema_version: migrated_schema,
             strategy_id: wire.strategy_id,
             driver_mode: wire.driver_mode,
             auto_connect: wire.auto_connect,
@@ -228,6 +243,7 @@ impl From<SettingsWire> for Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
             strategy_id: StrategyId::Preset2,
             driver_mode: DriverMode::Balanced,
             auto_connect: false,
@@ -365,6 +381,10 @@ pub struct BenchmarkReport {
     pub winner_id: Option<StrategyId>,
     pub winner_name: Option<String>,
     pub applied: bool,
+    #[serde(default)]
+    pub saved_winner: bool,
+    #[serde(default)]
+    pub paused_by_vpn: bool,
     pub restored_previous: bool,
     pub previous_strategy_id: StrategyId,
     pub previous_was_active: bool,
@@ -389,6 +409,8 @@ pub struct UpdateInfo {
     pub sha256sums_url: Option<String>,
     #[serde(default)]
     pub installer_filename: Option<String>,
+    #[serde(default)]
+    pub installer_api_sha256: Option<String>,
 }
 
 /// Состояние видимости и фокуса главного окна для надёжного показа стартовой заставки.
@@ -484,7 +506,10 @@ mod tests {
             assert!(parsed.game_filter);
             assert!(!parsed.use_youtube_hostlist);
             assert!(parsed.auto_pause_on_vpn);
-            assert_eq!(parsed.onboarding_completed_version.as_deref(), Some("0.2.2"));
+            assert_eq!(
+                parsed.onboarding_completed_version.as_deref(),
+                Some("0.2.2")
+            );
             assert_eq!(parsed.intro_shown_install_id.as_deref(), Some("install-2"));
             assert!(parsed.initial_benchmark_completed);
 
@@ -505,6 +530,7 @@ mod tests {
     #[test]
     fn settings_roundtrip_with_explicit_struct_literal() {
         let original = Settings {
+            schema_version: SETTINGS_SCHEMA_VERSION,
             strategy_id: StrategyId::Alt5,
             driver_mode: DriverMode::Extended,
             auto_connect: true,
@@ -558,6 +584,7 @@ mod tests {
             "initial_benchmark_completed": true
         }"#;
         let parsed: Settings = serde_json::from_str(v025_json).expect("v0.2.5 settings");
+        assert_eq!(parsed.schema_version, SETTINGS_SCHEMA_VERSION);
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.accent_color, DEFAULT_ACCENT_COLOR);
 

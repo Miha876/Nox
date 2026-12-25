@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
-use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -15,6 +16,14 @@ use crate::models::UpdateInfo;
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Miha876/Nox/releases/latest";
 
+/// Официальный API-эндпоинт GitHub Build Provenance Attestations для Nox.
+pub const GITHUB_ATTESTATIONS_API_PREFIX: &str =
+    "https://api.github.com/repos/Miha876/Nox/attestations/sha256:";
+
+/// Ожидаемый источник официальной сборки в аттестации SLSA.
+pub const EXPECTED_WORKFLOW_REPOSITORY: &str = "https://github.com/Miha876/Nox";
+pub const EXPECTED_WORKFLOW_PATH: &str = ".github/workflows/release.yml";
+
 /// Единственный разрешённый URL для открытия в системном браузере.
 pub const GITHUB_LATEST_RELEASE_PAGE: &str = "https://github.com/Miha876/Nox/releases/latest";
 
@@ -22,11 +31,22 @@ pub const GITHUB_LATEST_RELEASE_PAGE: &str = "https://github.com/Miha876/Nox/rel
 pub const GITHUB_RELEASE_DOWNLOAD_PREFIX: &str =
     "https://github.com/Miha876/Nox/releases/download/";
 
+/// Жёсткий верхний предел размера скачиваемого установщика (64 МиБ).
+pub const MAX_INSTALLER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INSTALLER_BYTES_STR: &str = "67108864";
+
 const UPDATE_CONNECT_TIMEOUT_SECS: &str = "4";
 const UPDATE_MAX_TIME_SECS: &str = "8";
 const UPDATE_HARD_TIMEOUT: Duration = Duration::from_millis(9500);
 const DOWNLOAD_SUMS_HARD_TIMEOUT: Duration = Duration::from_secs(35);
+const DOWNLOAD_ATTESTATION_HARD_TIMEOUT: Duration = Duration::from_secs(25);
 const DOWNLOAD_INSTALLER_HARD_TIMEOUT: Duration = Duration::from_secs(190);
+const STALE_STAGE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+static STAGING_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemVer {
@@ -56,9 +76,9 @@ impl SemVer {
         };
         if let Some(build) = build_opt {
             if build.is_empty()
-                || !build
-                    .split('.')
-                    .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                || !build.split('.').all(|id| {
+                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
             {
                 return None;
             }
@@ -84,11 +104,7 @@ impl SemVer {
                 return None;
             }
             for id in pre.split('.') {
-                if id.is_empty()
-                    || !id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                {
+                if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                     return None;
                 }
                 if id.bytes().all(|b| b.is_ascii_digit()) && id.len() > 1 && id.starts_with('0') {
@@ -171,6 +187,18 @@ fn compare_prerelease(a: &[String], b: &[String]) -> Ordering {
 struct GitHubReleaseAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+fn parse_asset_sha256_digest(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    let hex = trimmed.strip_prefix("sha256:")?;
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,7 +264,8 @@ pub fn parse_sha256_for_filename(sums_content: &str, expected_filename: &str) ->
 
 /// Вычисляет SHA-256 файла на диске (строчные hex-символы).
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("Не удалось открыть {}: {e}", path.display()))?;
+    let file =
+        File::open(path).map_err(|e| format!("Не удалось открыть {}: {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -317,12 +346,15 @@ pub fn evaluate_release_response(
             .filter(|s| !s.is_empty());
 
         let expected_installer = format!("Nox-Setup-{}-x64.exe", latest.core_string());
-        let installer_url = payload
+        let installer_asset = payload
             .assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case(&expected_installer))
+            .find(|a| a.name.eq_ignore_ascii_case(&expected_installer));
+        let installer_url = installer_asset
             .map(|a| a.browser_download_url.trim().to_string())
             .filter(|u| is_safe_official_download_url(u));
+        let installer_api_sha256 =
+            installer_asset.and_then(|a| parse_asset_sha256_digest(a.digest.as_deref()));
         let sha256sums_url = payload
             .assets
             .iter()
@@ -344,6 +376,7 @@ pub fn evaluate_release_response(
             installer_url,
             sha256sums_url,
             installer_filename,
+            installer_api_sha256,
         }))
     } else {
         Ok(None)
@@ -442,8 +475,467 @@ pub fn open_releases_page_external() -> Result<(), String> {
     }
 }
 
-/// Скачивает официальный установщик Nox и `SHA256SUMS.txt` с GitHub Releases,
-/// строго сверяет SHA-256 и запускает установщик.
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Проверяет, что ни сам путь, ни один из его существующих родительских каталогов
+/// не является символической ссылкой, junction или reparse point.
+pub fn validate_no_reparse_in_tree(path: &Path) -> Result<(), String> {
+    let mut current = Some(path);
+    while let Some(p) = current {
+        // Пропускаем корень диска / пустой путь
+        if p.as_os_str().is_empty() || p.parent().is_none() {
+            break;
+        }
+        match fs::symlink_metadata(p) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) {
+                    return Err(format!(
+                        "Отказано: обнаружена ссылка или reparse point в пути обновления: {}",
+                        p.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "Не удалось проверить атрибуты пути {}: {e}",
+                    p.display()
+                ));
+            }
+        }
+        current = p.parent();
+    }
+    Ok(())
+}
+
+/// Возвращает доверенный каталог для staging обновлений рядом с `Nox.exe`
+/// (защищённый правами администратора каталог установки, НЕ `%TEMP%`).
+pub fn resolve_trusted_update_root() -> Result<PathBuf, String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Не удалось определить путь к Nox.exe: {e}"))?;
+    let install_dir = exe_path
+        .parent()
+        .ok_or_else(|| "Не удалось определить каталог установки Nox".to_string())?;
+    Ok(install_dir.join("_updates"))
+}
+
+fn sanitize_stage_segment(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    if cleaned.is_empty() {
+        "release".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// RAII-охранник уникального каталога staging обновления: при ошибке или отмене удаляет каталог.
+pub struct StagingDirGuard {
+    path: PathBuf,
+    keep_on_drop: bool,
+}
+
+impl StagingDirGuard {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn disarm(&mut self) {
+        self.keep_on_drop = true;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if !self.keep_on_drop {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn cleanup_stale_staging_dirs(base: &Path) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("stage-") {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            continue;
+        }
+        let is_stale = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .map(|age| age >= STALE_STAGE_MAX_AGE)
+            .unwrap_or(false);
+        if is_stale {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Создаёт точный staging-каталог строго эксклюзивно; при любом уже существующем пути возвращает ошибку.
+pub fn create_exclusive_staging_dir_exact(stage_path: &Path) -> Result<StagingDirGuard, String> {
+    if let Some(parent) = stage_path.parent() {
+        validate_no_reparse_in_tree(parent)?;
+    }
+    match fs::symlink_metadata(stage_path) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) {
+                return Err(format!(
+                    "Отказано: путь staging обновления является ссылкой или reparse point: {}",
+                    stage_path.display()
+                ));
+            }
+            return Err(format!(
+                "Отказано: путь staging обновления уже существует: {}",
+                stage_path.display()
+            ));
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "Не удалось проверить путь staging обновления {}: {e}",
+                stage_path.display()
+            ));
+        }
+    }
+
+    fs::create_dir(stage_path).map_err(|e| {
+        format!(
+            "Не удалось эксклюзивно создать каталог staging {}: {e}",
+            stage_path.display()
+        )
+    })?;
+    validate_no_reparse_in_tree(stage_path)?;
+    Ok(StagingDirGuard {
+        path: stage_path.to_path_buf(),
+        keep_on_drop: false,
+    })
+}
+
+/// Готовит защищённый корень обновлений и создаёт внутри него уникальный staging-каталог.
+pub fn prepare_exclusive_staging_dir(base: &Path, tag: &str) -> Result<StagingDirGuard, String> {
+    if let Some(parent) = base.parent() {
+        validate_no_reparse_in_tree(parent)?;
+    }
+    match fs::symlink_metadata(base) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) {
+                return Err(format!(
+                    "Отказано: корневой каталог обновлений является ссылкой или reparse point: {}",
+                    base.display()
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "Отказано: корневой путь обновлений не является каталогом: {}",
+                    base.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            fs::create_dir(base).map_err(|err| {
+                format!(
+                    "Не удалось создать защищённый каталог обновлений {}: {err}",
+                    base.display()
+                )
+            })?;
+        }
+        Err(e) => {
+            return Err(format!(
+                "Не удалось проверить каталог обновлений {}: {e}",
+                base.display()
+            ));
+        }
+    }
+    validate_no_reparse_in_tree(base)?;
+    cleanup_stale_staging_dirs(base);
+
+    let safe_tag = sanitize_stage_segment(tag);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = STAGING_DIR_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+    let stage_path = base.join(format!("stage-{safe_tag}-{pid}-{nanos}-{seq}"));
+    create_exclusive_staging_dir_exact(&stage_path)
+}
+
+fn create_exclusive_placeholder_file(path: &Path) -> Result<(), String> {
+    validate_no_reparse_in_tree(path)?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| {
+            format!(
+                "Отказано: не удалось эксклюзивно создать файл обновления {}: {e}",
+                path.display()
+            )
+        })?;
+    drop(file);
+    Ok(())
+}
+
+fn validate_downloaded_installer_file(path: &Path) -> Result<u64, String> {
+    validate_no_reparse_in_tree(path)?;
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        format!(
+            "Не удалось проверить файл установщика {}: {e}",
+            path.display()
+        )
+    })?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return Err("Отказано: скачанный файл установщика не является обычным файлом".to_string());
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Err("Отказано: скачанный файл установщика пуст".to_string());
+    }
+    if len > MAX_INSTALLER_BYTES {
+        return Err(format!(
+            "Отказано: размер установщика ({len} байт) превышает лимит {MAX_INSTALLER_BYTES} байт"
+        ));
+    }
+    Ok(len)
+}
+
+/// Декодирует стандартный Base64 (с игнорированием пробельных символов) без внешних зависимостей.
+fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() || cleaned.len() % 4 != 0 {
+        return Err("Некорректная длина base64-данных аттестации".to_string());
+    }
+
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or_else(|| "Некорректный символ base64".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "Некорректный символ base64".to_string())?;
+        let pad_c = chunk[2] == b'=';
+        let pad_d = chunk[3] == b'=';
+        if pad_c && !pad_d {
+            return Err("Некорректное выравнивание base64".to_string());
+        }
+        let c = if pad_c {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| "Некорректный символ base64".to_string())?
+        };
+        let d = if pad_d {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| "Некорректный символ base64".to_string())?
+        };
+
+        out.push((a << 2) | (b >> 4));
+        if !pad_c {
+            out.push((b << 4) | (c >> 2));
+        }
+        if !pad_d {
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
+}
+
+/// Проверяет ответ GitHub Build Provenance Attestation API:
+/// требует подтверждённую запись SLSA Provenance для конкретного SHA-256,
+/// собранную официальным workflow `Miha876/Nox/.github/workflows/release.yml`.
+pub fn verify_github_attestation_response(
+    http_status: u16,
+    body: &str,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    if http_status == 404 {
+        return Err(
+            "Отказано: для этого установщика отсутствует аттестация происхождения GitHub Build Provenance"
+                .to_string(),
+        );
+    }
+    if http_status != 200 {
+        return Err(format!(
+            "Не удалось проверить аттестацию сборки (HTTP {http_status})"
+        ));
+    }
+
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Некорректный SHA-256 для проверки аттестации".to_string());
+    }
+
+    let root: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| format!("Некорректный JSON ответа аттестаций GitHub: {e}"))?;
+    let Some(attestations) = root.get("attestations").and_then(|v| v.as_array()) else {
+        return Err("Отказано: ответ аттестаций GitHub не содержит список записей".to_string());
+    };
+
+    for entry in attestations {
+        let Some(envelope) = entry.get("bundle").and_then(|b| b.get("dsseEnvelope")) else {
+            continue;
+        };
+        if envelope.get("payloadType").and_then(|v| v.as_str())
+            != Some("application/vnd.in-toto+json")
+        {
+            continue;
+        }
+        let Some(payload_b64) = envelope.get("payload").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Ok(payload_bytes) = decode_base64_std(payload_b64) else {
+            continue;
+        };
+        let Ok(stmt) = serde_json::from_slice::<serde_json::Value>(&payload_bytes) else {
+            continue;
+        };
+
+        let pred_type = stmt
+            .get("predicateType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !pred_type.contains("slsa.dev/provenance") {
+            continue;
+        }
+
+        let subject_matches = stmt
+            .get("subject")
+            .and_then(|v| v.as_array())
+            .map(|subs| {
+                subs.iter().any(|s| {
+                    s.get("digest")
+                        .and_then(|d| d.get("sha256"))
+                        .and_then(|h| h.as_str())
+                        .map(|h| h.eq_ignore_ascii_case(&expected))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if !subject_matches {
+            continue;
+        }
+
+        let wf = stmt
+            .get("predicate")
+            .and_then(|p| p.get("buildDefinition"))
+            .and_then(|bd| bd.get("externalParameters"))
+            .and_then(|ep| ep.get("workflow"));
+        let repo_ok = wf
+            .and_then(|w| w.get("repository"))
+            .and_then(|v| v.as_str())
+            .map(|r| r.eq_ignore_ascii_case(EXPECTED_WORKFLOW_REPOSITORY))
+            .unwrap_or(false);
+        let path_ok = wf
+            .and_then(|w| w.get("path"))
+            .and_then(|v| v.as_str())
+            .map(|p| p.eq_ignore_ascii_case(EXPECTED_WORKFLOW_PATH))
+            .unwrap_or(false);
+
+        if repo_ok && path_ok {
+            return Ok(());
+        }
+    }
+
+    Err(
+        "Отказано: не найдена действующая аттестация происхождения сборки от официального workflow Miha876/Nox/.github/workflows/release.yml"
+            .to_string(),
+    )
+}
+
+fn verify_github_attestation_remote(
+    curl_exe: &Path,
+    user_agent: &str,
+    sha256_hex: &str,
+) -> Result<(), String> {
+    let url = format!("{GITHUB_ATTESTATIONS_API_PREFIX}{sha256_hex}");
+    let args = [
+        "-q",
+        "-s",
+        "-S",
+        "--tlsv1.2",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "20",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        "-A",
+        user_agent,
+        "-w",
+        "\n%{http_code}",
+        &url,
+    ];
+    let out = run_command_with_timeout(curl_exe, &args, DOWNLOAD_ATTESTATION_HARD_TIMEOUT, None)
+        .map_err(|e| format!("Не удалось запросить аттестацию происхождения сборки: {e:?}"))?;
+    if out.exit_code != Some(0) {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!(
+                "Ошибка запроса аттестации происхождения (код {:?})",
+                out.exit_code
+            )
+        } else {
+            format!("Ошибка запроса аттестации происхождения: {err}")
+        });
+    }
+    let (status, body) = split_curl_body_and_status(&out.stdout)
+        .ok_or_else(|| "Не удалось разобрать HTTP-код ответа аттестации GitHub".to_string())?;
+    verify_github_attestation_response(status, &body, sha256_hex)
+}
+
+/// Скачивает официальный установщик Nox и `SHA256SUMS.txt` с GitHub Releases
+/// в уникальный защищённый staging-каталог рядом с `Nox.exe`, проверяет отсутствие
+/// ссылок/reparse points, лимит размера, SHA-256 (по `SHA256SUMS.txt` и GitHub API digest),
+/// независимую аттестацию GitHub Build Provenance и запускает установщик.
 pub fn download_and_launch_installer(info: &UpdateInfo) -> Result<PathBuf, String> {
     let installer_url = info
         .installer_url
@@ -484,32 +976,45 @@ pub fn download_and_launch_installer(info: &UpdateInfo) -> Result<PathBuf, Strin
         "10",
         "--max-time",
         "30",
+        "--max-filesize",
+        "65536",
         "-A",
         &user_agent,
         sums_url,
     ];
-    let sums_out = run_command_with_timeout(&curl_exe, &sums_args, DOWNLOAD_SUMS_HARD_TIMEOUT, None)
-        .map_err(|e| format!("Не удалось загрузить SHA256SUMS.txt: {e:?}"))?;
+    let sums_out =
+        run_command_with_timeout(&curl_exe, &sums_args, DOWNLOAD_SUMS_HARD_TIMEOUT, None)
+            .map_err(|e| format!("Не удалось загрузить SHA256SUMS.txt: {e:?}"))?;
     if sums_out.exit_code != Some(0) {
         let err = String::from_utf8_lossy(&sums_out.stderr).trim().to_string();
         return Err(if err.is_empty() {
-            format!("Ошибка загрузки SHA256SUMS.txt (код {:?})", sums_out.exit_code)
+            format!(
+                "Ошибка загрузки SHA256SUMS.txt (код {:?})",
+                sums_out.exit_code
+            )
         } else {
             format!("Ошибка загрузки SHA256SUMS.txt: {err}")
         });
     }
     let sums_text = String::from_utf8_lossy(&sums_out.stdout);
-    let expected_sha = parse_sha256_for_filename(&sums_text, filename).ok_or_else(|| {
-        format!("В SHA256SUMS.txt не найдена корректная сумма для {filename}")
-    })?;
+    let expected_sha = parse_sha256_for_filename(&sums_text, filename)
+        .ok_or_else(|| format!("В SHA256SUMS.txt не найдена корректная сумма для {filename}"))?;
 
-    // 2. Скачиваем установщик во временный каталог
-    let update_dir = std::env::temp_dir().join("Nox-Update");
-    fs::create_dir_all(&update_dir)
-        .map_err(|e| format!("Не удалось создать временный каталог обновления: {e}"))?;
-    let part_path = update_dir.join(format!("{filename}.part"));
-    let final_path = update_dir.join(filename);
-    let _ = fs::remove_file(&part_path);
+    if let Some(api_sha) = info.installer_api_sha256.as_deref() {
+        if !api_sha.eq_ignore_ascii_case(&expected_sha) {
+            return Err(format!(
+                "Отказано: расхождение SHA-256 между SHA256SUMS.txt ({expected_sha}) и GitHub API ({api_sha})"
+            ));
+        }
+    }
+
+    // 2. Готовим защищённый уникальный staging-каталог (не %TEMP%!)
+    let update_root = resolve_trusted_update_root()?;
+    let mut stage_guard = prepare_exclusive_staging_dir(&update_root, &info.tag_name)?;
+    let part_path = stage_guard.path().join(format!("{filename}.part"));
+    let final_path = stage_guard.path().join(filename);
+
+    create_exclusive_placeholder_file(&part_path)?;
 
     let part_str = part_path.to_string_lossy().to_string();
     let dl_args = [
@@ -527,19 +1032,18 @@ pub fn download_and_launch_installer(info: &UpdateInfo) -> Result<PathBuf, Strin
         "10",
         "--max-time",
         "180",
+        "--max-filesize",
+        MAX_INSTALLER_BYTES_STR,
         "-A",
         &user_agent,
         "-o",
         &part_str,
         installer_url,
     ];
-    let dl_out = run_command_with_timeout(&curl_exe, &dl_args, DOWNLOAD_INSTALLER_HARD_TIMEOUT, None)
-        .map_err(|e| {
-            let _ = fs::remove_file(&part_path);
-            format!("Не удалось скачать установщик: {e:?}")
-        })?;
+    let dl_out =
+        run_command_with_timeout(&curl_exe, &dl_args, DOWNLOAD_INSTALLER_HARD_TIMEOUT, None)
+            .map_err(|e| format!("Не удалось скачать установщик: {e:?}"))?;
     if dl_out.exit_code != Some(0) {
-        let _ = fs::remove_file(&part_path);
         let err = String::from_utf8_lossy(&dl_out.stderr).trim().to_string();
         return Err(if err.is_empty() {
             format!("Ошибка скачивания установщика (код {:?})", dl_out.exit_code)
@@ -548,27 +1052,43 @@ pub fn download_and_launch_installer(info: &UpdateInfo) -> Result<PathBuf, Strin
         });
     }
 
-    // 3. Проверяем SHA-256 скачанного установщика
-    let actual_sha = compute_file_sha256(&part_path).map_err(|e| {
-        let _ = fs::remove_file(&part_path);
-        e
-    })?;
+    // 3. Проверяем атрибуты, лимит размера и SHA-256
+    validate_downloaded_installer_file(&part_path)?;
+    let actual_sha = compute_file_sha256(&part_path)?;
     if actual_sha != expected_sha {
-        let _ = fs::remove_file(&part_path);
         return Err(format!(
             "Несовпадение SHA-256 установщика (ожидался {expected_sha}, получен {actual_sha})"
         ));
     }
 
-    // 4. Атомарно переименовываем и запускаем установщик
-    let _ = fs::remove_file(&final_path);
+    // 4. Независимая проверка GitHub Build Provenance Attestation (не полагаемся только на SHA256SUMS.txt)
+    verify_github_attestation_remote(&curl_exe, &user_agent, &actual_sha)?;
+
+    // 5. Эксклюзивно фиксируем итоговое имя файла и перепроверяем целостность прямо перед запуском
+    if fs::symlink_metadata(&final_path).is_ok() {
+        return Err(format!(
+            "Отказано: целевой файл установщика уже существует: {}",
+            final_path.display()
+        ));
+    }
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Не удалось подготовить файл установщика: {e}"))?;
 
-    Command::new(&final_path)
-        .spawn()
-        .map_err(|e| format!("Не удалось запустить установщик {}: {e}", final_path.display()))?;
+    validate_downloaded_installer_file(&final_path)?;
+    let prelaunch_sha = compute_file_sha256(&final_path)?;
+    if prelaunch_sha != actual_sha {
+        return Err("Отказано: файл установщика изменился перед запуском".to_string());
+    }
 
+    Command::new(&final_path).spawn().map_err(|e| {
+        format!(
+            "Не удалось запустить установщик {}: {e}",
+            final_path.display()
+        )
+    })?;
+
+    // Установщик запущен — оставляем staging-каталог на время работы Inno Setup (очистится как устаревший позже).
+    stage_guard.disarm();
     Ok(final_path)
 }
 
@@ -645,7 +1165,10 @@ mod tests {
         assert_eq!(evaluate_release_response("0.2.0", 200, pre_flag), Ok(None));
 
         let draft_flag = r#"{"tag_name":"v0.3.0","draft":true,"prerelease":false}"#;
-        assert_eq!(evaluate_release_response("0.2.0", 200, draft_flag), Ok(None));
+        assert_eq!(
+            evaluate_release_response("0.2.0", 200, draft_flag),
+            Ok(None)
+        );
 
         let pre_tag = r#"{"tag_name":"v0.3.0-beta.1","draft":false,"prerelease":false}"#;
         assert_eq!(evaluate_release_response("0.2.0", 200, pre_tag), Ok(None));
@@ -685,7 +1208,10 @@ mod tests {
         let info = evaluate_release_response("0.2.4", 200, official_json)
             .expect("ok")
             .expect("update expected");
-        assert_eq!(info.installer_filename.as_deref(), Some("Nox-Setup-0.2.5-x64.exe"));
+        assert_eq!(
+            info.installer_filename.as_deref(),
+            Some("Nox-Setup-0.2.5-x64.exe")
+        );
         assert!(info.installer_url.is_some());
         assert!(info.sha256sums_url.is_some());
 
@@ -715,15 +1241,17 @@ mod tests {
     #[test]
     fn parses_sha256sums_lines_strictly() {
         let valid_hash = "5733610A33F0DBDCBF3F4CCEE1D3F4F1A3AF4D088D1C15FEFC4CBADEB5718176";
-        let text = format!(
-            "# comment\n{valid_hash}  Nox-Setup-0.2.5-x64.exe\n1234  other.exe\n"
-        );
+        let text = format!("# comment\n{valid_hash}  Nox-Setup-0.2.5-x64.exe\n1234  other.exe\n");
         assert_eq!(
             parse_sha256_for_filename(&text, "Nox-Setup-0.2.5-x64.exe"),
             Some(valid_hash.to_ascii_lowercase())
         );
         assert!(parse_sha256_for_filename(&text, "Nox-Setup-0.2.4-x64.exe").is_none());
-        assert!(parse_sha256_for_filename("not-a-hash  Nox-Setup-0.2.5-x64.exe", "Nox-Setup-0.2.5-x64.exe").is_none());
+        assert!(parse_sha256_for_filename(
+            "not-a-hash  Nox-Setup-0.2.5-x64.exe",
+            "Nox-Setup-0.2.5-x64.exe"
+        )
+        .is_none());
     }
 
     #[test]
@@ -736,5 +1264,202 @@ mod tests {
             got,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    fn encode_base64_for_test(data: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn exclusive_staging_rejects_existing_dir_and_files() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("nox_updater_stage_test_{nanos}"));
+        fs::create_dir_all(&root).expect("mkdir");
+
+        let exact = root.join("stage-existing");
+        {
+            let guard = create_exclusive_staging_dir_exact(&exact).expect("create first");
+            assert!(guard.path().is_dir());
+            assert!(
+                create_exclusive_staging_dir_exact(&exact).is_err(),
+                "must reject already existing staging path"
+            );
+            let file_path = guard.path().join("Nox-Setup-0.2.7-x64.exe.part");
+            create_exclusive_placeholder_file(&file_path).expect("create exclusive file");
+            assert!(
+                create_exclusive_placeholder_file(&file_path).is_err(),
+                "must reject already existing download file"
+            );
+        }
+        assert!(
+            !exact.exists(),
+            "RAII guard must remove staging dir on drop"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn staging_rejects_windows_junction_reparse_point() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("nox_updater_junction_test_{nanos}"));
+        let target = root.join("real_target");
+        let junction = root.join("fake_updates");
+        fs::create_dir_all(&target).expect("mkdir target");
+
+        let mk = Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .output()
+            .expect("run mklink");
+        if mk.status.success() {
+            assert!(
+                validate_no_reparse_in_tree(&junction).is_err(),
+                "junction must be rejected as reparse point"
+            );
+            assert!(
+                prepare_exclusive_staging_dir(&junction, "v0.2.7").is_err(),
+                "staging under junction must be rejected"
+            );
+            let _ = Command::new("cmd.exe")
+                .args(["/C", "rmdir", &junction.to_string_lossy()])
+                .output();
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verifies_github_build_provenance_attestation_strictly() {
+        let sha = "65b4e6323bc9aa7892dfb88ce970b7bedbb7e728507281ffae122757404dd2a3";
+        let other_sha = "1111111111111111111111111111111111111111111111111111111111111111";
+
+        let make_body = |repo: &str, wf_path: &str, digest: &str| {
+            let stmt = serde_json::json!({
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": [{
+                    "name": "Nox-Setup-0.2.7-x64.exe",
+                    "digest": { "sha256": digest }
+                }],
+                "predicateType": "https://slsa.dev/provenance/v1",
+                "predicate": {
+                    "buildDefinition": {
+                        "externalParameters": {
+                            "workflow": {
+                                "repository": repo,
+                                "path": wf_path
+                            }
+                        }
+                    }
+                }
+            });
+            let payload_b64 = encode_base64_for_test(stmt.to_string().as_bytes());
+            serde_json::json!({
+                "attestations": [{
+                    "bundle": {
+                        "dsseEnvelope": {
+                            "payloadType": "application/vnd.in-toto+json",
+                            "payload": payload_b64
+                        }
+                    }
+                }]
+            })
+            .to_string()
+        };
+
+        let valid = make_body(EXPECTED_WORKFLOW_REPOSITORY, EXPECTED_WORKFLOW_PATH, sha);
+        assert!(verify_github_attestation_response(200, &valid, sha).is_ok());
+
+        let foreign_repo = make_body("https://github.com/evil/Nox", EXPECTED_WORKFLOW_PATH, sha);
+        assert!(verify_github_attestation_response(200, &foreign_repo, sha).is_err());
+
+        let wrong_wf = make_body(
+            EXPECTED_WORKFLOW_REPOSITORY,
+            ".github/workflows/evil.yml",
+            sha,
+        );
+        assert!(verify_github_attestation_response(200, &wrong_wf, sha).is_err());
+
+        let wrong_sha = make_body(
+            EXPECTED_WORKFLOW_REPOSITORY,
+            EXPECTED_WORKFLOW_PATH,
+            other_sha,
+        );
+        assert!(verify_github_attestation_response(200, &wrong_sha, sha).is_err());
+
+        assert!(verify_github_attestation_response(404, "{}", sha).is_err());
+    }
+
+    #[test]
+    fn parses_asset_api_sha256_digest() {
+        let sha = "65b4e6323bc9aa7892dfb88ce970b7bedbb7e728507281ffae122757404dd2a3";
+        let release_json = format!(
+            r#"{{
+                "tag_name": "v0.2.7",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {{
+                        "name": "Nox-Setup-0.2.7-x64.exe",
+                        "browser_download_url": "https://github.com/Miha876/Nox/releases/download/v0.2.7/Nox-Setup-0.2.7-x64.exe",
+                        "digest": "sha256:{}"
+                    }},
+                    {{
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://github.com/Miha876/Nox/releases/download/v0.2.7/SHA256SUMS.txt"
+                    }}
+                ]
+            }}"#,
+            sha.to_ascii_uppercase()
+        );
+        let info = evaluate_release_response("0.2.6", 200, &release_json)
+            .expect("ok")
+            .expect("update found");
+        assert_eq!(info.installer_api_sha256.as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn rejects_empty_downloaded_installer_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("nox_updater_empty_{nanos}.part"));
+        fs::write(&path, b"").expect("write empty");
+        assert!(validate_downloaded_installer_file(&path).is_err());
+        fs::write(&path, b"MZ-dummy").expect("write non-empty");
+        assert_eq!(validate_downloaded_installer_file(&path).expect("ok"), 8);
+        let _ = fs::remove_file(&path);
     }
 }

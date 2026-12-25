@@ -261,11 +261,19 @@ mod tests {
             None
         );
         assert_eq!(
-            is_vpn_adapter_name("Teredo Tunneling Pseudo-Interface", "Microsoft Teredo", false),
+            is_vpn_adapter_name(
+                "Teredo Tunneling Pseudo-Interface",
+                "Microsoft Teredo",
+                false
+            ),
             None
         );
         assert_eq!(
-            is_vpn_adapter_name("VMware Network Adapter VMnet8", "VMware Virtual Ethernet", false),
+            is_vpn_adapter_name(
+                "VMware Network Adapter VMnet8",
+                "VMware Virtual Ethernet",
+                false
+            ),
             None
         );
         assert_eq!(
@@ -280,10 +288,7 @@ mod tests {
             is_vpn_adapter_name("wg0", "WireGuard Tunnel", false),
             Some("WireGuard")
         );
-        assert_eq!(
-            is_vpn_adapter_name("wg0", "WireGuard Tunnel", true),
-            None
-        );
+        assert_eq!(is_vpn_adapter_name("wg0", "WireGuard Tunnel", true), None);
         assert_eq!(
             is_vpn_adapter_name("AmneziaWG", "AmneziaVPN Tunnel", false),
             Some("AmneziaVPN")

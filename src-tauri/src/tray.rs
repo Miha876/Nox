@@ -244,7 +244,9 @@ fn handle_tray_menu(app: &AppHandle, id: &str) {
         }
         "tray_quit" => {
             let state = app.state::<AppState>().inner().clone();
-            state.shutdown_sync();
+            if let Err(err) = state.shutdown_sync() {
+                state.push_log(app, "core", "err", "трей", err);
+            }
             app.exit(0);
         }
         other => {

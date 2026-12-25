@@ -1,8 +1,8 @@
-﻿; Установщик Nox v0.2.6 (Inno Setup 6, Windows 10/11 x64)
+﻿; Установщик Nox v0.2.7 (Inno Setup 6, Windows 10/11 x64)
 ; Рекомендуется сохранять в UTF-8 с BOM при сборке на системах с не-кириллической кодовой страницей.
 
 #define MyAppName "Nox"
-#define MyAppVersion "0.2.6"
+#define MyAppVersion "0.2.7"
 #define MyAppPublisher "Miha876"
 #define MyAppURL "https://github.com/Miha876/Nox"
 #define MyAppExeName "Nox.exe"
@@ -246,13 +246,33 @@ begin
   Result := Lowercase(ExpandFileName(CleanPath)) = ExpectedPath;
 end;
 
-procedure StopNoxWinDivertDriver(const AppDir: string);
+function StopNoxWinDivertDriver(const AppDir: string): Boolean;
 var
   Code: Integer;
 begin
+  Result := True;
   if not IsNoxWinDivertDriver(AppDir) then Exit;
-  Code := 0;
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop WinDivert', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Code := -1;
+  if not Exec(ExpandConstant('{sys}\sc.exe'), 'stop WinDivert', '', SW_HIDE, ewWaitUntilTerminated, Code) then begin
+    Result := False;
+    Exit;
+  end;
+  // 0 = OK, 1060 = служба не установлена, 1062 = служба уже остановлена.
+  Result := (Code = 0) or (Code = 1060) or (Code = 1062);
+end;
+
+function DeleteNoxWinDivertDriver(const AppDir: string; var ErrCode: Integer): Boolean;
+begin
+  Result := True;
+  ErrCode := 0;
+  if not IsNoxWinDivertDriver(AppDir) then Exit;
+  ErrCode := -1;
+  if not Exec(ExpandConstant('{sys}\sc.exe'), 'delete WinDivert', '', SW_HIDE, ewWaitUntilTerminated, ErrCode) then begin
+    Result := False;
+    Exit;
+  end;
+  // 0 = OK, 1060 = служба отсутствует, 1072 = служба уже помечена на удаление.
+  Result := (ErrCode = 0) or (ErrCode = 1060) or (ErrCode = 1072);
 end;
 
 function StopAndEnsureNoxNotBusy(const AppDir: string; IsUninstall: Boolean): Boolean;
@@ -260,6 +280,7 @@ var
   SilentMode: Boolean;
   BusyPath, WarnText: string;
   Attempt: Integer;
+  DriverStopped: Boolean;
 begin
   Result := True;
   if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
@@ -285,7 +306,7 @@ begin
     StopProcessByExactPath(AddBackslash(AppDir) + '{#MyAppExeName}');
     StopProcessByExactPath(AddBackslash(AppDir) + 'engine\winws2.exe');
     Sleep(150);
-    StopNoxWinDivertDriver(AppDir);
+    DriverStopped := StopNoxWinDivertDriver(AppDir);
 
     for Attempt := 1 to 25 do begin
       if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
@@ -295,8 +316,13 @@ begin
     if not IsAppFilesBusy(AppDir, BusyPath) then Exit;
     if SilentMode then begin Result := False; Exit; end;
 
+    if not DriverStopped then
+      WarnText := 'Не удалось остановить собственную службу WinDivert. '
+    else
+      WarnText := '';
+
     if MsgBox('Файл ' + BusyPath + ' всё ещё занят.' + #13#10 + #13#10 +
-      'Не удалось автоматически освободить файл. Закройте Nox или сторонние копии winws2 / zapret и нажмите «Повтор».',
+      WarnText + 'Не удалось автоматически освободить файл. Закройте Nox или сторонние копии winws2 / zapret и нажмите «Повтор».',
       mbConfirmation, MB_RETRYCANCEL) = IDCANCEL then begin
       Result := False;
       Exit;
@@ -386,21 +412,33 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  CleanupExe, SchtasksExe, AppDir: string;
+  CleanupExe, SchtasksExe, PsExe, AppDir: string;
   Code: Integer;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   AppDir := ExpandConstant('{app}');
-  if IsNoxWinDivertDriver(AppDir) then begin
-    Code := 0;
-    Exec(ExpandConstant('{sys}\sc.exe'), 'delete WinDivert', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  end;
+
+  if not StopNoxWinDivertDriver(AppDir) then
+    SuppressibleMsgBox('Не удалось остановить службу WinDivert, принадлежащую Nox.', mbError, MB_OK, IDOK);
+
+  if not DeleteNoxWinDivertDriver(AppDir, Code) then
+    SuppressibleMsgBox('Не удалось удалить службу WinDivert, принадлежащую Nox (код ' + IntToStr(Code) + ').', mbError, MB_OK, IDOK);
+
   CleanupExe := ExpandConstant('{app}\nox-cleanup.exe');
   Code := -1;
   if (not Exec(CleanupExe, '', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
     SuppressibleMsgBox('Ошибка очистки данных Nox (код ' + IntToStr(Code) + ').', mbError, MB_OK, IDOK);
+
   SchtasksExe := ExpandConstant('{sys}\schtasks.exe');
   if Exec(SchtasksExe, '/Query /TN "{#MyTaskName}"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
     if (not Exec(SchtasksExe, '/Delete /TN "{#MyTaskName}" /F', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
       SuppressibleMsgBox('Не удалось удалить задачу {#MyTaskName} (код ' + IntToStr(Code) + ').', mbError, MB_OK, IDOK);
+
+  // Удаляем все пользовательские задачи автозагрузки NoxAutostart-<hash>, созданные Nox 0.2.7+.
+  PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  if FileExists(PsExe) then begin
+    Code := -1;
+    if (not Exec(PsExe, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-ScheduledTask -TaskName ''{#MyTaskName}-*'' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop"', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
+      SuppressibleMsgBox('Не удалось удалить пользовательские задачи автозагрузки {#MyTaskName}-* (код ' + IntToStr(Code) + ').', mbError, MB_OK, IDOK);
+  end;
 end;

@@ -66,10 +66,7 @@ fn clear_logs(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-async fn start_engine(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<StateSnapshot, String> {
+async fn start_engine(app: AppHandle, state: State<'_, AppState>) -> Result<StateSnapshot, String> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || st.start_engine(&app))
         .await
@@ -77,10 +74,7 @@ async fn start_engine(
 }
 
 #[tauri::command]
-async fn stop_engine(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<StateSnapshot, String> {
+async fn stop_engine(app: AppHandle, state: State<'_, AppState>) -> Result<StateSnapshot, String> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || st.stop_engine(&app))
         .await
@@ -287,12 +281,20 @@ async fn install_available_update(
 #[tauri::command]
 fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) {
     tray::hide_main_window(&app);
-    state.push_log(&app, "sys", "sys", "трей", "Окно свёрнуто в область уведомлений");
+    state.push_log(
+        &app,
+        "sys",
+        "sys",
+        "трей",
+        "Окно свёрнуто в область уведомлений",
+    );
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle, state: State<'_, AppState>) {
-    state.shutdown_sync();
+    if let Err(err) = state.shutdown_sync() {
+        state.push_log(&app, "core", "err", "выход", err);
+    }
     app.exit(0);
 }
 
@@ -429,9 +431,17 @@ fn main() {
                     api.prevent_close();
                     let app = window.app_handle();
                     tray::hide_main_window(app);
-                    state.push_log(app, "sys", "sys", "трей", "Окно свёрнуто в область уведомлений");
+                    state.push_log(
+                        app,
+                        "sys",
+                        "sys",
+                        "трей",
+                        "Окно свёрнуто в область уведомлений",
+                    );
                 } else {
-                    state.shutdown_sync();
+                    if let Err(err) = state.shutdown_sync() {
+                        state.push_log(window.app_handle(), "core", "err", "выход", err);
+                    }
                 }
             }
             WindowEvent::Focused(true) => {
@@ -444,7 +454,7 @@ fn main() {
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {
-            app_state_for_exit.shutdown_sync();
+            let _ = app_state_for_exit.shutdown_sync();
         }
     });
 }
@@ -485,8 +495,7 @@ mod tests {
         assert_eq!(yt, SettingFlag::UseYoutubeHostlist);
         assert_eq!(yt.as_str(), "use_youtube_hostlist");
 
-        let vp: SettingFlag =
-            serde_json::from_str("\"auto_pause_on_vpn\"").expect("deserialize");
+        let vp: SettingFlag = serde_json::from_str("\"auto_pause_on_vpn\"").expect("deserialize");
         assert_eq!(vp, SettingFlag::AutoPauseOnVpn);
         assert_eq!(vp.as_str(), "auto_pause_on_vpn");
 

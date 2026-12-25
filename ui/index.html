@@ -28,7 +28,7 @@
           </span>
           <span class="brand-name" data-tauri-drag-region>Nox</span>
           <button type="button" class="version-pill" id="aboutBtn" aria-expanded="false" aria-controls="aboutPopover">
-            v0.2.6
+            v0.2.7
           </button>
         </div>
 
@@ -67,7 +67,7 @@
         <div class="info-meta-list">
           <div class="info-meta-row">
             <span>Версия</span>
-            <span id="aboutVersion">v0.2.6</span>
+            <span id="aboutVersion">v0.2.7</span>
           </div>
           <div class="info-meta-row">
             <span>Автор</span>
@@ -357,7 +357,7 @@
               <button type="button" class="filter-pill" data-log-filter="sys">Клиент</button>
             </div>
             <div class="log-icon-actions">
-              <button type="button" class="icon-btn" id="btnCopyLogs" title="Скопировать журнал" aria-label="Скопировать журнал">
+              <button type="button" class="icon-btn" id="btnCopyLogs" title="Скопировать журнал (личные данные скрыты)" aria-label="Скопировать журнал">
                 <svg viewBox="0 0 16 16" fill="none">
                   <rect x="5.4" y="5.4" width="7.6" height="8.2" rx="1.6" stroke="currentColor" stroke-width="1.35"/>
                   <path d="M10.6 5.4V4a1.6 1.6 0 0 0-1.6-1.6H4.6A1.6 1.6 0 0 0 3 4v6.2a1.6 1.6 0 0 0 1.6 1.6h.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
@@ -468,7 +468,7 @@
             </svg>
           </div>
           <div class="intro-wordmark">Nox</div>
-          <div class="intro-sub" id="introSub">v0.2.6</div>
+          <div class="intro-sub" id="introSub">v0.2.7</div>
           <div class="intro-progress-track" aria-hidden="true">
             <div class="intro-progress-fill"></div>
           </div>
@@ -593,7 +593,7 @@
           <div class="update-badge">Доступно обновление</div>
           <div class="modal-title" id="updateModalTitle">Вышла новая версия Nox</div>
           <div class="update-version-strip">
-            <span class="update-ver-pill" id="updateCurrentVer">v0.2.6</span>
+            <span class="update-ver-pill" id="updateCurrentVer">v0.2.7</span>
             <span class="update-arrow" aria-hidden="true">→</span>
             <span class="update-ver-pill is-new" id="updateLatestVer">v0.3.0</span>
           </div>
@@ -601,7 +601,7 @@
             Опубликован новый стабильный релиз на GitHub.
           </p>
           <p class="modal-note" id="updateModalNote">
-            Nox скачает официальный установщик с GitHub, сверит контрольную сумму SHA-256 и запустит обновление с сохранением настроек.
+            Nox скачает официальный установщик с GitHub, сверит SHA-256 и аттестацию происхождения сборки, затем запустит обновление с сохранением настроек.
           </p>
           <div class="modal-actions modal-actions-update">
             <button type="button" class="btn-primary btn-update-main" id="btnUpdateInstall">Обновить сейчас</button>

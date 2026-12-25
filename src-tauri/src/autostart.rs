@@ -5,10 +5,81 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use crate::strategies::clean_win_path;
 
-/// Имя задачи в Планировщике заданий Windows (очищается при удалении Nox).
+/// Префикс имени задачи автозагрузки в Планировщике заданий Windows (legacy + per-user).
 pub const TASK_NAME: &str = "NoxAutostart";
+
+/// Строит изолированное имя задачи автозагрузки для конкретного Windows-пользователя,
+/// чтобы две учётные записи на одном ПК не перезаписывали настройки друг друга.
+pub fn task_name_for_user(user_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(user_id.trim().to_lowercase().as_bytes());
+    let digest = hasher.finalize();
+    let suffix = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
+    format!("{TASK_NAME}-{suffix}")
+}
+
+/// Результат запроса к Планировщику заданий: строго различаем отсутствие задачи и ошибку.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskQueryState {
+    Present,
+    Missing,
+    Error(String),
+}
+
+fn classify_task_query_result(exit_code: Option<i32>, detail: &str) -> TaskQueryState {
+    if exit_code == Some(0) {
+        return TaskQueryState::Present;
+    }
+    let lower = detail.to_lowercase();
+    if lower.contains("не удается найти указанный файл")
+        || lower.contains("не удаётся найти указанный файл")
+        || lower.contains("the system cannot find the file specified")
+        || lower.contains("cannot find the task")
+        || lower.contains("указанная задача не существует")
+    {
+        return TaskQueryState::Missing;
+    }
+    if detail.trim().is_empty() {
+        TaskQueryState::Error(format!("schtasks /Query завершился с кодом {exit_code:?}"))
+    } else {
+        TaskQueryState::Error(detail.trim().to_string())
+    }
+}
+
+/// Проверяет, принадлежит ли XML существующей задачи указанному пользователю Windows.
+fn xml_belongs_to_user(xml: &str, user_id: &str) -> bool {
+    let needle = user_id.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let mut search = xml;
+    while let Some(start) = search.find("<UserId>") {
+        let rest = &search[start + "<UserId>".len()..];
+        let Some(end) = rest.find("</UserId>") else {
+            break;
+        };
+        let value = rest[..end]
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .trim()
+            .to_lowercase();
+        if value == needle {
+            return true;
+        }
+        search = &rest[end + "</UserId>".len()..];
+    }
+    false
+}
 
 static TEMP_XML_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -284,9 +355,8 @@ impl TempXmlGuard {
                     let guard = Self { path: candidate };
                     let write_res = file.write_all(&encoded).and_then(|()| file.sync_all());
                     drop(file);
-                    write_res.map_err(|e| {
-                        format!("Не удалось записать XML задачи автозагрузки: {e}")
-                    })?;
+                    write_res
+                        .map_err(|e| format!("Не удалось записать XML задачи автозагрузки: {e}"))?;
                     return Ok(guard);
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -305,7 +375,10 @@ impl TempXmlGuard {
             }
         }
 
-        Err("Не удалось сгенерировать уникальное имя временного XML для задачи автозагрузки".to_string())
+        Err(
+            "Не удалось сгенерировать уникальное имя временного XML для задачи автозагрузки"
+                .to_string(),
+        )
     }
 
     fn path(&self) -> &Path {
@@ -460,23 +533,58 @@ fn run_schtasks(args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("Не удалось запустить schtasks.exe ({}): {e}", exe.display()))
 }
 
-fn query_task_output() -> Result<std::process::Output, String> {
-    run_schtasks(&["/Query", "/TN", TASK_NAME])
+fn query_task_state(task_name: &str) -> TaskQueryState {
+    match run_schtasks(&["/Query", "/TN", task_name]) {
+        Ok(out) => {
+            let detail = extract_schtasks_detail(&out);
+            classify_task_query_result(out.status.code(), &detail)
+        }
+        Err(e) => TaskQueryState::Error(e),
+    }
 }
 
-/// Проверяет наличие задачи `NoxAutostart` в Планировщике заданий Windows.
+fn query_task_xml(task_name: &str) -> Result<Option<String>, String> {
+    let out = run_schtasks(&["/Query", "/TN", task_name, "/XML"])?;
+    let detail = extract_schtasks_detail(&out);
+    match classify_task_query_result(out.status.code(), &detail) {
+        TaskQueryState::Present => Ok(Some(decode_schtasks_bytes(&out.stdout))),
+        TaskQueryState::Missing => Ok(None),
+        TaskQueryState::Error(e) => Err(e),
+    }
+}
+
+fn decode_schtasks_bytes(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        decode_utf16_bytes(&bytes[2..], true)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        decode_utf16_bytes(&bytes[2..], false)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// Проверяет наличие задачи автозагрузки текущего пользователя (или legacy `NoxAutostart`,
+/// только если её владелец совпадает с текущим пользователем).
 pub fn is_autostart_enabled() -> bool {
     if !cfg!(windows) {
         return false;
     }
-    match query_task_output() {
-        Ok(out) => out.status.success(),
-        Err(_) => false,
+    let Some(user_id) = current_windows_user_id() else {
+        return false;
+    };
+    let user_task = task_name_for_user(&user_id);
+    if matches!(query_task_state(&user_task), TaskQueryState::Present) {
+        return true;
     }
+    if let Ok(Some(xml)) = query_task_xml(TASK_NAME) {
+        return xml_belongs_to_user(&xml, &user_id);
+    }
+    false
 }
 
 /// Включает или отключает автозагрузку через Планировщик заданий Windows.
-/// Включение возможно только при явном согласии пользователя (`consent_confirmed == true`).
+/// Задача привязана к конкретному пользователю (`NoxAutostart-<hash>`).
+/// Legacy-задача `NoxAutostart` изменяется/удаляется только после проверки владельца.
 pub fn set_autostart(enabled: bool, consent_confirmed: bool) -> Result<bool, String> {
     if enabled && !consent_confirmed {
         return Err(
@@ -488,23 +596,66 @@ pub fn set_autostart(enabled: bool, consent_confirmed: bool) -> Result<bool, Str
         return Err("Планировщик заданий доступен только в Windows".to_string());
     }
 
+    let user_id = current_windows_user_id().ok_or_else(|| {
+        "Не удалось определить текущего пользователя Windows для настройки задачи автозагрузки"
+            .to_string()
+    })?;
+    let user_task = task_name_for_user(&user_id);
+
     if !enabled {
-        let out = run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
-        let verify_out = query_task_output()?;
-        if !verify_out.status.success() {
-            return Ok(false);
+        // Удаляем собственную per-user задачу, различая «не существует» и реальную ошибку.
+        match query_task_state(&user_task) {
+            TaskQueryState::Present => {
+                let out = run_schtasks(&["/Delete", "/TN", &user_task, "/F"])?;
+                match query_task_state(&user_task) {
+                    TaskQueryState::Missing => {}
+                    TaskQueryState::Present => {
+                        let detail = extract_schtasks_detail(&out);
+                        return Err(format_schtasks_error(
+                            TaskAction::Delete,
+                            out.status.code(),
+                            &detail,
+                        ));
+                    }
+                    TaskQueryState::Error(e) => {
+                        return Err(format!(
+                            "Не удалось проверить удаление задачи {user_task}: {e}"
+                        ));
+                    }
+                }
+            }
+            TaskQueryState::Missing => {}
+            TaskQueryState::Error(e) => {
+                return Err(format!(
+                    "Не удалось опросить задачу автозагрузки {user_task}: {e}"
+                ));
+            }
         }
-        if out.status.success() {
-            return Err(format!(
-                "Команда удаления задачи автозагрузки {TASK_NAME} завершилась без ошибки, но задача всё ещё присутствует в Планировщике заданий"
-            ));
+
+        // Legacy-задачу удаляем ТОЛЬКО если она принадлежит текущему пользователю.
+        if let Some(xml) = query_task_xml(TASK_NAME)? {
+            if xml_belongs_to_user(&xml, &user_id) {
+                let out = run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
+                match query_task_state(TASK_NAME) {
+                    TaskQueryState::Missing => {}
+                    TaskQueryState::Present => {
+                        let detail = extract_schtasks_detail(&out);
+                        return Err(format_schtasks_error(
+                            TaskAction::Delete,
+                            out.status.code(),
+                            &detail,
+                        ));
+                    }
+                    TaskQueryState::Error(e) => {
+                        return Err(format!(
+                            "Не удалось проверить удаление legacy-задачи {TASK_NAME}: {e}"
+                        ));
+                    }
+                }
+            }
         }
-        let detail = extract_schtasks_detail(&out);
-        return Err(format_schtasks_error(
-            TaskAction::Delete,
-            out.status.code(),
-            &detail,
-        ));
+
+        return Ok(false);
     }
 
     let exe_path = std::env::current_exe()
@@ -513,10 +664,6 @@ pub fn set_autostart(enabled: bool, consent_confirmed: bool) -> Result<bool, Str
     let work_dir = canon_exe
         .parent()
         .ok_or_else(|| "Не удалось определить рабочий каталог Nox.exe".to_string())?;
-    let user_id = current_windows_user_id().ok_or_else(|| {
-        "Не удалось определить текущего пользователя Windows для настройки задачи автозагрузки"
-            .to_string()
-    })?;
 
     let xml = build_task_xml(&canon_exe, work_dir, &user_id);
 
@@ -524,7 +671,7 @@ pub fn set_autostart(enabled: bool, consent_confirmed: bool) -> Result<bool, Str
     // в кодировке UTF-16LE с BOM и уникальным именем, а затем гарантированно удаляется через Drop.
     let temp_xml = TempXmlGuard::create_in(work_dir, &xml)?;
     let xml_arg = clean_win_path(temp_xml.path());
-    let out = run_schtasks(&["/Create", "/TN", TASK_NAME, "/XML", &xml_arg, "/F"])?;
+    let out = run_schtasks(&["/Create", "/TN", &user_task, "/XML", &xml_arg, "/F"])?;
     drop(temp_xml);
 
     if !out.status.success() {
@@ -536,17 +683,25 @@ pub fn set_autostart(enabled: bool, consent_confirmed: bool) -> Result<bool, Str
         ));
     }
 
-    let verify_out = query_task_output()?;
-    if !verify_out.status.success() {
-        let detail = extract_schtasks_detail(&verify_out);
-        let suffix = if detail.is_empty() {
-            String::new()
-        } else {
-            format!(": {detail}")
-        };
-        return Err(format!(
-            "Задача автозагрузки {TASK_NAME} не найдена в Планировщике заданий после создания{suffix}"
-        ));
+    match query_task_state(&user_task) {
+        TaskQueryState::Present => {}
+        TaskQueryState::Missing => {
+            return Err(format!(
+                "Задача автозагрузки {user_task} не найдена в Планировщике заданий после создания"
+            ));
+        }
+        TaskQueryState::Error(e) => {
+            return Err(format!(
+                "Не удалось подтвердить создание задачи автозагрузки {user_task}: {e}"
+            ));
+        }
+    }
+
+    // Если legacy-задача принадлежала ЭТОМУ же пользователю — убираем дубликат.
+    if let Ok(Some(legacy_xml)) = query_task_xml(TASK_NAME) {
+        if xml_belongs_to_user(&legacy_xml, &user_id) {
+            let _ = run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"]);
+        }
     }
 
     Ok(true)
@@ -588,7 +743,9 @@ mod tests {
         let trigger_start = xml.find("<LogonTrigger>").expect("LogonTrigger");
         let trigger_end = xml.find("</LogonTrigger>").expect("/LogonTrigger");
         let trigger_block = &xml[trigger_start..trigger_end];
-        let enabled_pos = trigger_block.find("<Enabled>true</Enabled>").expect("Enabled");
+        let enabled_pos = trigger_block
+            .find("<Enabled>true</Enabled>")
+            .expect("Enabled");
         let trigger_user_pos = trigger_block.find("<UserId>").expect("trigger UserId");
         assert!(enabled_pos < trigger_user_pos);
 
@@ -659,11 +816,13 @@ mod tests {
             0xAD, 0xAE, b' ', 0xA2, b' ', 0xA4, 0xAE, 0xE1, 0xE2, 0xE3, 0xAF, 0xA5, b'.',
         ];
         // "Ёж и ёж №1" в кодировке OEM CP866.
-        let cp866_yo_and_numero: &[u8] = &[
-            0xF0, 0xA6, b' ', 0xA8, b' ', 0xF1, 0xA6, b' ', 0xFC, b'1',
-        ];
+        let cp866_yo_and_numero: &[u8] =
+            &[0xF0, 0xA6, b' ', 0xA8, b' ', 0xF1, 0xA6, b' ', 0xFC, b'1'];
 
-        assert_eq!(decode_cp866(cp866_access_denied), "ОШИБКА: Отказано в доступе.");
+        assert_eq!(
+            decode_cp866(cp866_access_denied),
+            "ОШИБКА: Отказано в доступе."
+        );
         assert_eq!(
             decode_output_with_codepage(cp866_access_denied, CP_OEM_CP866),
             "ОШИБКА: Отказано в доступе."
@@ -700,7 +859,10 @@ mod tests {
             "Задача NoxAutostart"
         );
         assert_eq!(decode_output_with_codepage(b"", CP_OEM_CP866), "");
-        assert_eq!(decode_output_with_codepage(b"SUCCESS", CP_OEM_CP866), "SUCCESS");
+        assert_eq!(
+            decode_output_with_codepage(b"SUCCESS", CP_OEM_CP866),
+            "SUCCESS"
+        );
     }
 
     #[test]
@@ -761,5 +923,52 @@ mod tests {
         assert!(empty_err.contains("удалить"));
         assert!(empty_err.contains("(код 1)"));
         assert!(empty_err.contains("не вернул подробностей"));
+    }
+
+    #[test]
+    fn isolates_autostart_task_names_per_windows_user() {
+        let alice = task_name_for_user(r"PC\Alice");
+        let alice_lower = task_name_for_user(r"pc\alice");
+        let bob = task_name_for_user(r"PC\Bob");
+        assert!(alice.starts_with("NoxAutostart-"));
+        assert_eq!(alice, alice_lower);
+        assert_ne!(alice, bob);
+    }
+
+    #[test]
+    fn distinguishes_missing_task_from_real_scheduler_errors() {
+        assert_eq!(
+            classify_task_query_result(Some(0), ""),
+            TaskQueryState::Present
+        );
+        assert_eq!(
+            classify_task_query_result(
+                Some(1),
+                "ERROR: The system cannot find the file specified."
+            ),
+            TaskQueryState::Missing
+        );
+        assert_eq!(
+            classify_task_query_result(Some(1), "ОШИБКА: Не удается найти указанный файл."),
+            TaskQueryState::Missing
+        );
+        assert!(matches!(
+            classify_task_query_result(Some(1), "ERROR: Access is denied."),
+            TaskQueryState::Error(_)
+        ));
+        assert!(matches!(
+            classify_task_query_result(Some(5), ""),
+            TaskQueryState::Error(_)
+        ));
+    }
+
+    #[test]
+    fn checks_legacy_task_owner_before_touching_it() {
+        let exe = Path::new(r"C:\Program Files\Nox\Nox.exe");
+        let dir = Path::new(r"C:\Program Files\Nox");
+        let xml = build_task_xml(exe, dir, r"DESKTOP-ПК\Иван & Ко");
+        assert!(xml_belongs_to_user(&xml, r"DESKTOP-ПК\Иван & Ко"));
+        assert!(xml_belongs_to_user(&xml, r"desktop-пк\иван & ко"));
+        assert!(!xml_belongs_to_user(&xml, r"DESKTOP-ПК\Мария"));
     }
 }

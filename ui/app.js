@@ -6,8 +6,9 @@
   const listen = tauri && tauri.event ? tauri.event.listen : null;
   const currentWindow = tauri && tauri.window ? tauri.window.getCurrentWindow() : null;
 
-  const DEFAULT_APP_VERSION = "0.2.6";
+  const DEFAULT_APP_VERSION = "0.2.7";
   const DEFAULT_ACCENT_COLOR = "#8b5cf6";
+  const MAX_LOG_ENTRIES = 300;
   const INTRO_DURATION_MS = 2600;
 
   const DRIVER_LABELS = {
@@ -48,6 +49,8 @@
   let introFocusWatchInterval = null;
   let introCheckInFlight = false;
   let introCheckQueued = false;
+  let appearanceSaveQueue = Promise.resolve();
+  let appearanceSeq = 0;
 
   const els = {
     stage: document.getElementById("stage"),
@@ -371,6 +374,27 @@
     return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
   }
 
+  function contrastRatio(lumA, lumB) {
+    const hi = Math.max(lumA, lumB);
+    const lo = Math.min(lumA, lumB);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  function tuneAccentTextForContrast(baseRgb, bgRgb, targetRgb, minRatio) {
+    const bgLum = relativeLuminance(bgRgb);
+    let candidate = baseRgb;
+    if (contrastRatio(relativeLuminance(candidate), bgLum) >= minRatio) {
+      return rgbToHex(candidate);
+    }
+    for (let step = 1; step <= 20; step++) {
+      candidate = mixRgb(baseRgb, targetRgb, step * 0.05);
+      if (contrastRatio(relativeLuminance(candidate), bgLum) >= minRatio) {
+        return rgbToHex(candidate);
+      }
+    }
+    return rgbToHex(targetRgb);
+  }
+
   function applyAppearance(theme, rawAccent) {
     const mode = theme === "light" ? "light" : "dark";
     const parsed = parseHexRgb(rawAccent);
@@ -381,7 +405,17 @@
     const soft = mixRgb(rgb, [255, 255, 255], 0.74);
     const deep = mixRgb(rgb, [15, 16, 24], 0.42);
     const lum = relativeLuminance(rgb);
-    const onSolid = lum > 0.56 ? "#141622" : "#ffffff";
+    const whiteLum = relativeLuminance([255, 255, 255]);
+    const darkRgb = [20, 22, 34];
+    const darkLum = relativeLuminance(darkRgb);
+    const onSolid =
+      contrastRatio(lum, whiteLum) >= contrastRatio(lum, darkLum)
+        ? "#ffffff"
+        : "#141622";
+    const tintText =
+      mode === "light"
+        ? tuneAccentTextForContrast(rgb, [244, 243, 250], [15, 16, 24], 4.5)
+        : tuneAccentTextForContrast(rgb, [23, 22, 36], [255, 255, 255], 4.5);
 
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--accent", accentHex);
@@ -393,10 +427,7 @@
     rootStyle.setProperty("--accent-deep", rgbToHex(deep));
     rootStyle.setProperty("--accent-deep-rgb", deep.join(", "));
     rootStyle.setProperty("--accent-on-solid", onSolid);
-    rootStyle.setProperty(
-      "--accent-tint-text",
-      mode === "light" ? rgbToHex(mixRgb(rgb, [15, 16, 24], 0.34)) : rgbToHex(soft)
-    );
+    rootStyle.setProperty("--accent-tint-text", tintText);
 
     if (els.stage) els.stage.dataset.theme = mode;
     document.documentElement.dataset.theme = mode;
@@ -429,30 +460,66 @@
     }
   }
 
-  async function handleSelectTheme(theme) {
-    if (!state.snapshot) return;
-    const prev = state.snapshot.settings.theme || "dark";
-    applyAppearance(theme, state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR);
-    try {
-      const snap = await callBackend("set_theme", { theme });
-      renderSnapshot(snap);
-    } catch (err) {
-      applyAppearance(prev, state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR);
-      showToast("Не удалось сменить тему", String(err), true);
-    }
+  function enqueueAppearanceUpdate(optimisticTheme, optimisticAccent, callFn, errTitle) {
+    const seq = ++appearanceSeq;
+    const prevTheme =
+      state.snapshot && state.snapshot.settings
+        ? state.snapshot.settings.theme || "dark"
+        : "dark";
+    const prevAccent =
+      state.snapshot && state.snapshot.settings
+        ? state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR
+        : DEFAULT_ACCENT_COLOR;
+
+    applyAppearance(optimisticTheme, optimisticAccent);
+
+    appearanceSaveQueue = appearanceSaveQueue
+      .then(async () => {
+        const snap = await callFn();
+        if (seq === appearanceSeq && snap) {
+          renderSnapshot(snap);
+        } else if (snap) {
+          state.snapshot = snap;
+        }
+      })
+      .catch((err) => {
+        if (seq === appearanceSeq) {
+          const fallbackTheme =
+            state.snapshot && state.snapshot.settings
+              ? state.snapshot.settings.theme || prevTheme
+              : prevTheme;
+          const fallbackAccent =
+            state.snapshot && state.snapshot.settings
+              ? state.snapshot.settings.accent_color || prevAccent
+              : prevAccent;
+          applyAppearance(fallbackTheme, fallbackAccent);
+          showToast(errTitle, String(err), true);
+        }
+      });
+
+    return appearanceSaveQueue;
   }
 
-  async function handleSelectAccent(accentColor) {
+  function handleSelectTheme(theme) {
     if (!state.snapshot) return;
-    const prev = state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR;
-    applyAppearance(state.snapshot.settings.theme || "dark", accentColor);
-    try {
-      const snap = await callBackend("set_accent_color", { accentColor });
-      renderSnapshot(snap);
-    } catch (err) {
-      applyAppearance(state.snapshot.settings.theme || "dark", prev);
-      showToast("Не удалось сохранить цвет акцента", String(err), true);
-    }
+    const accent = state.snapshot.settings.accent_color || DEFAULT_ACCENT_COLOR;
+    return enqueueAppearanceUpdate(
+      theme,
+      accent,
+      () => callBackend("set_theme", { theme }),
+      "Не удалось сменить тему"
+    );
+  }
+
+  function handleSelectAccent(accentColor) {
+    if (!state.snapshot) return;
+    const theme = state.snapshot.settings.theme || "dark";
+    return enqueueAppearanceUpdate(
+      theme,
+      accentColor,
+      () => callBackend("set_accent_color", { accentColor }),
+      "Не удалось сохранить цвет акцента"
+    );
   }
 
   function renderSnapshot(snap) {
@@ -658,9 +725,27 @@
     );
   }
 
+  function maskSensitiveLogText(text) {
+    if (!text) return "";
+    const keepIpv4 = new Set(["127.0.0.1", "0.0.0.0", "1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"]);
+    let out = String(text);
+    out = out.replace(/([A-Za-z]:\\Users\\)[^\\/\r\n]+/gi, "$1[user]");
+    out = out.replace(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/g, (ip) => {
+      if (keepIpv4.has(ip)) return ip;
+      const parts = ip.split(".").map((n) => Number(n));
+      if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return ip;
+      return "[ip]";
+    });
+    out = out.replace(/\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b/gi, "[ipv6]");
+    return out;
+  }
+
   function createLogEntryNode(entry) {
     const row = document.createElement("div");
     row.className = "log-entry";
+    if (entry.id !== undefined && entry.id !== null) {
+      row.dataset.logId = String(entry.id);
+    }
 
     const time = document.createElement("span");
     time.className = "log-time";
@@ -715,8 +800,19 @@
     }
   }
 
-  function appendLogEntry(entry) {
+  function appendLogEntry(entry, evictedEntry) {
     const wasNearBottom = isLogNearBottom();
+    const prevScrollTop = els.logConsole.scrollTop;
+
+    if (evictedEntry && evictedEntry.id !== undefined && evictedEntry.id !== null) {
+      const oldNode = els.logConsole.querySelector(
+        `[data-log-id="${String(evictedEntry.id)}"]`
+      );
+      if (oldNode) {
+        oldNode.remove();
+      }
+    }
+
     const matchesFilter =
       state.logFilter === "all" || entry.category === state.logFilter;
     const filteredCount =
@@ -725,7 +821,15 @@
         : state.logs.filter((item) => item.category === state.logFilter).length;
     els.logCountLabel.textContent = `Записей: ${filteredCount}`;
 
-    if (!matchesFilter) return;
+    if (!matchesFilter) {
+      if (!els.logConsole.querySelector(".log-entry") && !els.logConsole.querySelector(".log-empty")) {
+        const empty = document.createElement("div");
+        empty.className = "log-empty";
+        empty.textContent = "Журнал пуст";
+        els.logConsole.appendChild(empty);
+      }
+      return;
+    }
 
     const empty = els.logConsole.querySelector(".log-empty");
     if (empty) {
@@ -733,12 +837,14 @@
     }
 
     els.logConsole.appendChild(createLogEntryNode(entry));
-    while (els.logConsole.children.length > 300) {
+    while (els.logConsole.children.length > MAX_LOG_ENTRIES) {
       els.logConsole.removeChild(els.logConsole.firstElementChild);
     }
 
     if (wasNearBottom) {
       els.logConsole.scrollTop = els.logConsole.scrollHeight;
+    } else {
+      els.logConsole.scrollTop = prevScrollTop;
     }
   }
 
@@ -965,6 +1071,18 @@
         els.benchSummaryMeta.textContent = metricsPart
           ? `${metricsPart} · применено автоматически (${sec} с)`
           : `Выбор сохранён в настройках (${sec} с)`;
+      } else if (report.saved_winner && report.paused_by_vpn) {
+        els.benchSummaryTitle.textContent = `Стратегия сохранена (на паузе): ${report.winner_name}`;
+        els.benchSummaryMeta.textContent = metricsPart
+          ? `${metricsPart} · включится после отключения VPN (${sec} с)`
+          : `Сохранено; движок на паузе из-за VPN (${sec} с)`;
+      } else if (report.restored_previous === false && !report.applied) {
+        els.benchSummaryBanner.classList.remove("is-winner");
+        els.benchSummaryBanner.classList.add("is-warn");
+        els.benchSummaryTitle.textContent = `Не удалось восстановить ${prevName}`;
+        els.benchSummaryMeta.textContent = metricsPart
+          ? `Рекомендована ${report.winner_name} · ${metricsPart} (${sec} с)`
+          : `Проверьте журнал событий (${sec} с)`;
       } else if (activeId === report.winner_id && report.previous_strategy_id !== report.winner_id) {
         els.benchSummaryTitle.textContent = `Применена стратегия: ${report.winner_name}`;
         els.benchSummaryMeta.textContent = metricsPart
@@ -1594,33 +1712,15 @@
     els.updateReleaseMeta.textContent = info.release_name
       ? `Доступен стабильный релиз: ${info.release_name}.`
       : `Доступен новый стабильный релиз Nox v${info.latest_version} на GitHub.`;
-    els.themeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
-  });
-  els.accentSwatches.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
-  });
-  if (els.accentColorInput) {
-    els.accentColorInput.addEventListener("input", () => {
-      const mode =
-        state.snapshot && state.snapshot.settings
-          ? state.snapshot.settings.theme || "dark"
-          : "dark";
-      applyAppearance(mode, els.accentColorInput.value);
-    });
-    els.accentColorInput.addEventListener("change", () => {
-      handleSelectAccent(els.accentColorInput.value);
-    });
-  }
 
-  if (els.btnUpdateInstall) {
+    if (els.btnUpdateInstall) {
       els.btnUpdateInstall.hidden = !canAutoInstall;
       els.btnUpdateInstall.disabled = false;
       els.btnUpdateInstall.textContent = "Обновить сейчас";
     }
     if (els.updateModalNote) {
       els.updateModalNote.textContent = canAutoInstall
-        ? "Nox скачает официальный установщик с GitHub, сверит контрольную сумму SHA-256 и запустит обновление с сохранением настроек."
+        ? "Nox скачает официальный установщик с GitHub, сверит SHA-256 и аттестацию происхождения сборки, затем запустит обновление с сохранением настроек."
         : "Автоустановка недоступна для этого релиза (не найден SHA256SUMS.txt). Нажмите «Открыть GitHub», чтобы скачать обновление вручную.";
     }
     if (els.btnUpdateOpen) {
@@ -1645,26 +1745,8 @@
   async function handleInstallUpdate() {
     if (state.updateInstalling) return;
     state.updateInstalling = true;
-    els.themeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
-  });
-  els.accentSwatches.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
-  });
-  if (els.accentColorInput) {
-    els.accentColorInput.addEventListener("input", () => {
-      const mode =
-        state.snapshot && state.snapshot.settings
-          ? state.snapshot.settings.theme || "dark"
-          : "dark";
-      applyAppearance(mode, els.accentColorInput.value);
-    });
-    els.accentColorInput.addEventListener("change", () => {
-      handleSelectAccent(els.accentColorInput.value);
-    });
-  }
 
-  if (els.btnUpdateInstall) {
+    if (els.btnUpdateInstall) {
       els.btnUpdateInstall.disabled = true;
       els.btnUpdateInstall.textContent = "Скачивание и проверка…";
     }
@@ -1673,50 +1755,12 @@
 
     try {
       await callBackend("install_available_update");
-      els.themeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
-  });
-  els.accentSwatches.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
-  });
-  if (els.accentColorInput) {
-    els.accentColorInput.addEventListener("input", () => {
-      const mode =
-        state.snapshot && state.snapshot.settings
-          ? state.snapshot.settings.theme || "dark"
-          : "dark";
-      applyAppearance(mode, els.accentColorInput.value);
-    });
-    els.accentColorInput.addEventListener("change", () => {
-      handleSelectAccent(els.accentColorInput.value);
-    });
-  }
-
-  if (els.btnUpdateInstall) {
+      if (els.btnUpdateInstall) {
         els.btnUpdateInstall.textContent = "Запуск установщика…";
       }
     } catch (err) {
       state.updateInstalling = false;
-      els.themeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectTheme(btn.dataset.themeChoice));
-  });
-  els.accentSwatches.forEach((btn) => {
-    btn.addEventListener("click", () => handleSelectAccent(btn.dataset.accent));
-  });
-  if (els.accentColorInput) {
-    els.accentColorInput.addEventListener("input", () => {
-      const mode =
-        state.snapshot && state.snapshot.settings
-          ? state.snapshot.settings.theme || "dark"
-          : "dark";
-      applyAppearance(mode, els.accentColorInput.value);
-    });
-    els.accentColorInput.addEventListener("change", () => {
-      handleSelectAccent(els.accentColorInput.value);
-    });
-  }
-
-  if (els.btnUpdateInstall) {
+      if (els.btnUpdateInstall) {
         els.btnUpdateInstall.disabled = false;
         els.btnUpdateInstall.textContent = "Обновить сейчас";
       }
@@ -2053,11 +2097,15 @@
 
   els.btnCopyLogs.addEventListener("click", () => {
     const text = state.logs
-      .map((l) => `${l.time} [${l.tag_text}] ${l.message}`)
+      .map((l) => `${l.time} [${l.tag_text}] ${maskSensitiveLogText(l.message)}`)
       .join("\n");
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(
-        () => showToast("Журнал скопирован", `Скопировано строк: ${state.logs.length}`),
+        () =>
+          showToast(
+            "Журнал скопирован",
+            `Строк: ${state.logs.length} (личные пути и IP скрыты)`
+          ),
         () => showToast("Буфер обмена недоступен", "Не удалось скопировать журнал", true)
       );
     } else {
@@ -2149,12 +2197,15 @@
       });
       await listen("nox://log", (event) => {
         state.logs.push(event.payload);
-        if (state.logs.length > 300) state.logs.shift();
+        let evicted = null;
+        if (state.logs.length > MAX_LOG_ENTRIES) {
+          evicted = state.logs.shift();
+        }
         if (state.view !== "logs") {
           state.unreadLogs = true;
           els.logUnreadDot.classList.add("is-visible");
         }
-        appendLogEntry(event.payload);
+        appendLogEntry(event.payload, evicted);
       });
       await listen("nox://navigate", (event) => {
         if (event.payload && event.payload in els.views) {

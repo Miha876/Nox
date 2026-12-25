@@ -439,7 +439,11 @@ fn classify_curl_error(exit_code: i32, stderr_bytes: &[u8]) -> String {
         _ => {
             let text = String::from_utf8_lossy(stderr_bytes);
             let lower = text.to_ascii_lowercase();
-            if lower.contains("ssl") || lower.contains("tls") || lower.contains("schannel") || lower.contains("cert") {
+            if lower.contains("ssl")
+                || lower.contains("tls")
+                || lower.contains("schannel")
+                || lower.contains("cert")
+            {
                 "Ошибка TLS".to_string()
             } else if lower.contains("timed out") || lower.contains("timeout") {
                 "Таймаут HTTPS".to_string()
@@ -518,7 +522,8 @@ pub fn parse_ping_latency_from_text(text: &str) -> Option<u32> {
 
         // Резервный разбор итоговой строки: "Среднее = 14 мсек", "Average = 14ms"
         if summary_sample.is_none() {
-            if let Some(ms) = extract_latency_after_keywords(&lower, &["среднее", "average"]) {
+            if let Some(ms) = extract_latency_after_keywords(&lower, &["среднее", "average"])
+            {
                 summary_sample = Some(ms);
             }
         }
@@ -970,6 +975,7 @@ mod tests {
     use crate::strategies::all_strategies;
     use std::collections::HashSet;
 
+    #[allow(clippy::too_many_arguments)]
     fn make_mock_result(
         id: StrategyId,
         engine_started: bool,
@@ -1095,17 +1101,16 @@ mod tests {
 
         // CP866 bytes for: "Ответ от 1.1.1.1: время=19мс TTL=57"
         let ru_cp866: Vec<u8> = vec![
-            0x8E, 0xE2, 0xA2, 0xA5, 0xE2, b' ', 0xAE, 0xE2, b' ',
-            b'1', b'.', b'1', b'.', b'1', b'.', b'1', b':', b' ',
-            0xA2, 0xE0, 0xA5, 0xAC, 0xEF, b'=', b'1', b'9', 0xAC, 0xE1,
+            0x8E, 0xE2, 0xA2, 0xA5, 0xE2, b' ', 0xAE, 0xE2, b' ', b'1', b'.', b'1', b'.', b'1',
+            b'.', b'1', b':', b' ', 0xA2, 0xE0, 0xA5, 0xAC, 0xEF, b'=', b'1', b'9', 0xAC, 0xE1,
             b' ', b'T', b'T', b'L', b'=', b'5', b'7',
         ];
         assert_eq!(parse_ping_output(&ru_cp866), Some(19));
 
         // CP866 bytes for: "Среднее = 33 мсек"
         let ru_cp866_avg: Vec<u8> = vec![
-            0x91, 0xE0, 0xA5, 0xA4, 0xAD, 0xA5, 0xA5, b' ', b'=', b' ',
-            b'3', b'3', b' ', 0xAC, 0xE1, 0xA5, 0xAA,
+            0x91, 0xE0, 0xA5, 0xA4, 0xAD, 0xA5, 0xA5, b' ', b'=', b' ', b'3', b'3', b' ', 0xAC,
+            0xE1, 0xA5, 0xAA,
         ];
         assert_eq!(parse_ping_output(&ru_cp866_avg), Some(33));
 
@@ -1360,17 +1365,7 @@ mod tests {
                 16,
                 Some(10),
             ),
-            make_mock_result(
-                StrategyId::Alt2,
-                true,
-                0,
-                0,
-                2,
-                None,
-                Some(30),
-                16,
-                Some(8),
-            ),
+            make_mock_result(StrategyId::Alt2, true, 0, 0, 2, None, Some(30), 16, Some(8)),
         ];
 
         assert!(!is_eligible_winner(&only_other[0]));
@@ -1417,7 +1412,9 @@ mod tests {
                 let (http_ok, http_status, http_ms, http_error) = match t.kind {
                     TargetKind::HttpsAndPing => {
                         let raw = match t.key {
-                            "DiscordMain" | "YouTubeWeb" | "YouTubeShort" => b"403\t0.110".as_slice(),
+                            "DiscordMain" | "YouTubeWeb" | "YouTubeShort" => {
+                                b"403\t0.110".as_slice()
+                            }
                             "GoogleMain" | "CloudflareWeb" => b"200\t0.090".as_slice(),
                             "GoogleGstatic" | "CloudflareCDN" => b"404\t0.080".as_slice(),
                             "DiscordCDN" => b"451\t0.100".as_slice(),
@@ -1429,10 +1426,14 @@ mod tests {
                         } else {
                             Some(0)
                         };
-                        let parsed = parse_curl_probe_output_for_target(
-                            t.key, raw, b"", exit_code, 200,
-                        );
-                        (Some(parsed.ok), parsed.status, parsed.latency_ms, parsed.error)
+                        let parsed =
+                            parse_curl_probe_output_for_target(t.key, raw, b"", exit_code, 200);
+                        (
+                            Some(parsed.ok),
+                            parsed.status,
+                            parsed.latency_ms,
+                            parsed.error,
+                        )
                     }
                     TargetKind::PingOnly => (None, None, None, None),
                 };

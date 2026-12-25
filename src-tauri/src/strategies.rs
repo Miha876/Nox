@@ -96,6 +96,7 @@ fn engine_file_arg(engine_dir: &Path, rel_parts: &[&str]) -> String {
 ///
 /// Все параметры жёстко заданы в коде на основе `preset2_example.cmd` из официального
 /// `bol-van/zapret-win-bundle`. Пользовательский ввод не может подставлять произвольные флаги.
+#[cfg(test)]
 pub fn build_winws2_args(engine_dir: &Path, settings: &Settings) -> Vec<String> {
     build_winws2_args_with_exclude(engine_dir, settings, None)
 }
@@ -114,7 +115,8 @@ pub fn build_winws2_args_with_exclude(
 
     let lua_lib = engine_file_arg(engine_dir, &["lua", "zapret-lib.lua"]);
     let lua_antidpi = engine_file_arg(engine_dir, &["lua", "zapret-antidpi.lua"]);
-    let blob_quic_google = engine_file_arg(engine_dir, &["files", "quic_initial_www_google_com.bin"]);
+    let blob_quic_google =
+        engine_file_arg(engine_dir, &["files", "quic_initial_www_google_com.bin"]);
     let blob_active_discord = engine_file_arg(engine_dir, &["files", "ACTIVE_DISCORD_UDP.bin"]);
     let blob_tls_google =
         engine_file_arg(engine_dir, &["files", "tls_clienthello_www_google_com.bin"]);
@@ -171,9 +173,7 @@ pub fn build_winws2_args_with_exclude(
                 "--lua-desync=fake:blob=fake_default_http:ip_autottl=-2,3-20:ip6_autottl=-2,3-20"
                     .to_string(),
             );
-            args.push(
-                "--lua-desync=fakedsplit:ip_autottl=-2,3-20:ip6_autottl=-2,3-20".to_string(),
-            );
+            args.push("--lua-desync=fakedsplit:ip_autottl=-2,3-20:ip6_autottl=-2,3-20".to_string());
         }
         StrategyId::Alt6 => {
             args.push(
@@ -235,7 +235,9 @@ pub fn build_winws2_args_with_exclude(
                 args.push(ex.clone());
             }
             args.push("--payload=quic_initial".to_string());
-            args.push(format!("--lua-desync=fake:blob=quic_google:repeats={quic_repeats}"));
+            args.push(format!(
+                "--lua-desync=fake:blob=quic_google:repeats={quic_repeats}"
+            ));
         }
 
         args.push("--new".to_string());
@@ -269,9 +271,7 @@ pub fn build_winws2_args_with_exclude(
         args.push(ex.clone());
     }
     args.push("--payload=tls_client_hello".to_string());
-    args.push(
-        "--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google".to_string(),
-    );
+    args.push("--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google".to_string());
 
     // 6. WireGuard (только при Extended или game_filter, без дублирования Discord Voice / STUN)
     if include_udp_extended {
@@ -355,7 +355,9 @@ fn push_tls_general_desync(args: &mut Vec<String>, strategy: StrategyId) {
             args.push("--lua-desync=multidisorder:pos=midsld".to_string());
         }
         StrategyId::Alt4 => {
-            args.push("--lua-desync=fake:blob=fake_default_tls:tcp_seq=-10000:repeats=6".to_string());
+            args.push(
+                "--lua-desync=fake:blob=fake_default_tls:tcp_seq=-10000:repeats=6".to_string(),
+            );
             args.push("--lua-desync=multidisorder:pos=midsld".to_string());
         }
         StrategyId::Alt5 => {
@@ -395,9 +397,7 @@ mod tests {
             .position(|a| a == "--filter-tcp=80")
             .expect("HTTP profile must start with --filter-tcp=80");
         let global = &args[..first_profile_idx];
-        let profiles = args[first_profile_idx..]
-            .split(|a| a == "--new")
-            .collect();
+        let profiles = args[first_profile_idx..].split(|a| a == "--new").collect();
         (global, profiles)
     }
 
@@ -542,23 +542,35 @@ mod tests {
         assert_eq!(args[1], "--wf-udp-out=19294-19344,50000-50100");
         assert!(args.iter().any(|a| a.contains("zapret-lib.lua")));
         assert!(args.iter().any(|a| a.contains("zapret-antidpi.lua")));
-        assert!(args.iter().any(|a| a.contains("quic_initial_www_google_com.bin")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("quic_initial_www_google_com.bin")));
         assert!(args.iter().any(|a| a.contains("ACTIVE_DISCORD_UDP.bin")));
-        assert!(args.iter().any(|a| a.contains("tls_clienthello_www_google_com.bin")));
-        assert!(args.iter().any(|a| a.contains("windivert_part.wireguard.txt")));
-        assert!(args.iter().any(|a| a.contains("windivert_part.quic_initial_ietf.txt")));
-        assert!(!args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("tls_clienthello_www_google_com.bin")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("windivert_part.wireguard.txt")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("windivert_part.quic_initial_ietf.txt")));
+        assert!(!args
+            .iter()
+            .any(|a| a.contains("windivert_part.discord_media.txt")));
         assert!(!args.iter().any(|a| a.contains("windivert_part.stun.txt")));
         assert!(args.iter().any(|a| a == "--filter-l7=discord,stun"));
         assert!(args.iter().any(|a| a == "--hostlist-domains=discord.media"));
         assert!(args.iter().any(|a| a == "--filter-l7=wireguard"));
-        assert!(!args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
+        assert!(!args
+            .iter()
+            .any(|a| a == "--filter-l7=wireguard,stun,discord"));
         assert!(args
             .iter()
             .any(|a| a == "--lua-desync=fake:blob=fake_default_tls:tcp_md5:repeats=11:tls_mod=rnd,dupsid,sni=www.google.com"));
-        assert!(args
-            .iter()
-            .any(|a| a == "--lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000:repeats=6"));
+        assert!(args.iter().any(
+            |a| a == "--lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000:repeats=6"
+        ));
     }
 
     #[test]
@@ -593,9 +605,15 @@ mod tests {
 
         let args = build_winws2_args(&dir, &settings);
         assert!(args.iter().any(|a| a == "--filter-l7=wireguard"));
-        assert!(args.iter().any(|a| a.contains("windivert_part.wireguard.txt")));
-        assert!(!args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
-        assert!(!args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("windivert_part.wireguard.txt")));
+        assert!(!args
+            .iter()
+            .any(|a| a == "--filter-l7=wireguard,stun,discord"));
+        assert!(!args
+            .iter()
+            .any(|a| a.contains("windivert_part.discord_media.txt")));
         assert!(!args.iter().any(|a| a.contains("windivert_part.stun.txt")));
         assert!(args.iter().any(|a| a == "--filter-l7=discord,stun"));
         assert!(args.iter().any(|a| a == "--hostlist-domains=discord.media"));
@@ -674,18 +692,24 @@ mod tests {
 
                 // WireGuard и старые голосовые raw-фильтры НЕ добавляются без Extended/game_filter
                 assert!(!args.iter().any(|a| a.contains("wireguard")));
-                assert!(!args.iter().any(|a| a.contains("windivert_part.discord_media.txt")));
+                assert!(!args
+                    .iter()
+                    .any(|a| a.contains("windivert_part.discord_media.txt")));
                 assert!(!args.iter().any(|a| a.contains("windivert_part.stun.txt")));
-                assert!(!args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"));
+                assert!(!args
+                    .iter()
+                    .any(|a| a == "--filter-l7=wireguard,stun,discord"));
 
                 // QUIC зависит только от driver_mode
                 assert_eq!(
-                    args.iter().any(|a| a.contains("windivert_part.quic_initial_ietf.txt")),
+                    args.iter()
+                        .any(|a| a.contains("windivert_part.quic_initial_ietf.txt")),
                     expect_quic
                 );
                 assert_eq!(args.iter().any(|a| a == "--filter-udp=443"), expect_quic);
                 assert_eq!(
-                    args.iter().any(|a| a.contains("quic_initial_www_google_com.bin")),
+                    args.iter()
+                        .any(|a| a.contains("quic_initial_www_google_com.bin")),
                     expect_quic
                 );
             }
@@ -773,12 +797,16 @@ mod tests {
                             );
                         }
                         assert_eq!(
-                            args.iter().filter(|a| a.starts_with("--wf-tcp-out=")).count(),
+                            args.iter()
+                                .filter(|a| a.starts_with("--wf-tcp-out="))
+                                .count(),
                             1,
                             "expected single --wf-tcp-out for {ctx}"
                         );
                         assert_eq!(
-                            args.iter().filter(|a| a.starts_with("--wf-udp-out=")).count(),
+                            args.iter()
+                                .filter(|a| a.starts_with("--wf-udp-out="))
+                                .count(),
                             1,
                             "expected single --wf-udp-out for {ctx}"
                         );
@@ -801,8 +829,7 @@ mod tests {
 
                         // 2. Глобальные аргументы: TCP/UDP out, blobs, WinDivert raw parts
                         assert_eq!(
-                            args[0],
-                            "--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
+                            args[0], "--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
                             "wrong --wf-tcp-out for {ctx}"
                         );
                         assert_eq!(
@@ -902,7 +929,9 @@ mod tests {
                             "missing Discord Voice Flowseal profile for {ctx}"
                         );
                         assert!(
-                            !args.iter().any(|a| a == "--filter-l7=wireguard,stun,discord"),
+                            !args
+                                .iter()
+                                .any(|a| a == "--filter-l7=wireguard,stun,discord"),
                             "unexpected legacy combined UDP profile for {ctx}"
                         );
                         assert_eq!(
@@ -1007,11 +1036,7 @@ mod tests {
                     assert_eq!(p_on.len(), p_off.len() + 1);
                     assert_eq!(&p_on[..p_off.len()], p_off.as_slice());
                     assert_eq!(
-                        classify_profile(
-                            p_on[p_off.len()],
-                            strategy_id,
-                            &expected_hostlist_arg
-                        ),
+                        classify_profile(p_on[p_off.len()], strategy_id, &expected_hostlist_arg),
                         ProfileKind::WireGuardOnly
                     );
                 }
@@ -1078,7 +1103,10 @@ mod tests {
         let expected_flag = r"--ipset-exclude=C:\Users\Test\AppData\Local\Nox\ipset-exclude.txt";
         assert_eq!(profiles.len(), 8);
         for profile in profiles {
-            let count = profile.iter().filter(|a| a.as_str() == expected_flag).count();
+            let count = profile
+                .iter()
+                .filter(|a| a.as_str() == expected_flag)
+                .count();
             assert_eq!(count, 1, "expected single --ipset-exclude in {profile:?}");
         }
     }
