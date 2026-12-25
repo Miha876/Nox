@@ -395,6 +395,19 @@
     return rgbToHex(targetRgb);
   }
 
+  function chooseOnSolidColor(surfaceRgb) {
+    const lum = relativeLuminance(surfaceRgb);
+    const whiteLum = relativeLuminance([255, 255, 255]);
+    const darkLum = relativeLuminance([20, 22, 34]);
+    const cWhite = contrastRatio(lum, whiteLum);
+    const cDark = contrastRatio(lum, darkLum);
+    if (Math.max(cWhite, cDark) >= 4.5) {
+      return cWhite >= cDark ? "#ffffff" : "#141622";
+    }
+    const cBlack = contrastRatio(lum, 0);
+    return cWhite >= cBlack ? "#ffffff" : "#000000";
+  }
+
   function applyAppearance(theme, rawAccent) {
     const mode = theme === "light" ? "light" : "dark";
     const parsed = parseHexRgb(rawAccent);
@@ -404,14 +417,8 @@
     const hi = mixRgb(rgb, [255, 255, 255], 0.50);
     const soft = mixRgb(rgb, [255, 255, 255], 0.74);
     const deep = mixRgb(rgb, [15, 16, 24], 0.42);
-    const lum = relativeLuminance(rgb);
-    const whiteLum = relativeLuminance([255, 255, 255]);
-    const darkRgb = [20, 22, 34];
-    const darkLum = relativeLuminance(darkRgb);
-    const onSolid =
-      contrastRatio(lum, whiteLum) >= contrastRatio(lum, darkLum)
-        ? "#ffffff"
-        : "#141622";
+    const solidSurface = mixRgb(rgb, deep, 0.35);
+    const onSolid = chooseOnSolidColor(solidSurface);
     const tintText =
       mode === "light"
         ? tuneAccentTextForContrast(rgb, [244, 243, 250], [15, 16, 24], 4.5)

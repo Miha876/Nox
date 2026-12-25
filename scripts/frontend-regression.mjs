@@ -81,30 +81,40 @@ vm.runInNewContext(
     extractFn("rgbToHex"),
     extractFn("relativeLuminance"),
     extractFn("contrastRatio"),
+    extractFn("chooseOnSolidColor"),
     extractFn("tuneAccentTextForContrast"),
     extractFn("maskSensitiveLogText"),
   ].join("\n"),
   sandbox
 );
 
-const whiteLum = sandbox.relativeLuminance([255, 255, 255]);
-const darkRgb = [20, 22, 34];
-const darkLum = sandbox.relativeLuminance(darkRgb);
-for (const hex of ["#000000", "#ffffff", "#00aaff", "#ffee00", "#8b5cf6"]) {
+for (const hex of [
+  "#000000",
+  "#ffffff",
+  "#00aaff",
+  "#ffee00",
+  "#8b5cf6",
+  "#10b981",
+  "#f59e0b",
+  "#ec4899",
+  "#ef4444",
+]) {
   const rgb = sandbox.parseHexRgb(hex);
-  const lum = sandbox.relativeLuminance(rgb);
-  const cWhite = sandbox.contrastRatio(lum, whiteLum);
-  const cDark = sandbox.contrastRatio(lum, darkLum);
-  const onSolid = cWhite >= cDark ? "#ffffff" : "#141622";
-  const onSolidContrast = Math.max(cWhite, cDark);
+  const deep = sandbox.mixRgb(rgb, [15, 16, 24], 0.42);
+  const solidSurface = sandbox.mixRgb(rgb, deep, 0.35);
+  const onSolid = sandbox.chooseOnSolidColor(solidSurface);
+  const onSolidContrast = sandbox.contrastRatio(
+    sandbox.relativeLuminance(solidSurface),
+    sandbox.relativeLuminance(sandbox.parseHexRgb(onSolid))
+  );
   assert(
     onSolidContrast >= 4.5,
     `Accent ${hex} onSolid ${onSolid} has contrast ${onSolidContrast.toFixed(2)} < 4.5`
   );
   if (hex === "#00aaff" || hex === "#ffee00" || hex === "#ffffff") {
     assert(onSolid === "#141622", `Accent ${hex} must choose dark text, got ${onSolid}`);
-  } else if (hex === "#000000") {
-    assert(onSolid === "#ffffff", `Accent #000000 must choose white text, got ${onSolid}`);
+  } else if (hex === "#000000" || hex === "#8b5cf6") {
+    assert(onSolid === "#ffffff", `Accent ${hex} must choose white text, got ${onSolid}`);
   }
 
   const lightTint = sandbox.tuneAccentTextForContrast(rgb, [244, 243, 250], [15, 16, 24], 4.5);
