@@ -2,6 +2,14 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Сборщик для релиза"
+        type: choice
+        default: self-hosted
+        options:
+          - self-hosted
+          - windows-latest
   push:
     tags:
       - "v*"
@@ -17,22 +25,42 @@ concurrency:
 
 jobs:
   release-windows:
-    runs-on: windows-latest
+    runs-on: ${{ inputs.runner == 'windows-latest' && 'windows-latest' || 'self-hosted' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Ensure local toolchain on PATH
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $dirs = @(
+            "$env:USERPROFILE\.cargo\bin",
+            "$env:LOCALAPPDATA\Programs\GitHub CLI\bin",
+            "C:\Program Files\Git\cmd",
+            "C:\Program Files\nodejs"
+          )
+          foreach ($d in $dirs) {
+            if (Test-Path -LiteralPath $d) {
+              [System.IO.File]::AppendAllText($env:GITHUB_PATH, "$d`n", $utf8NoBom)
+              Write-Host "Added to PATH: $d"
+            }
+          }
+
       - name: Install Rust stable
+        if: ${{ inputs.runner == 'windows-latest' }}
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo artifacts
+        if: ${{ inputs.runner == 'windows-latest' }}
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
 
       - name: Resolve and validate version
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $tauriVer = (Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
@@ -56,14 +84,15 @@ jobs:
               throw "Tag version v$tagVer does not match app version $tauriVer"
             }
           }
-          "APP_VERSION=$tauriVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "APP_VERSION=$tauriVer`n", $utf8NoBom)
           Write-Host "Validated release version: $tauriVer"
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Run installer cleanup tests
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $testExe = Join-Path $env:RUNNER_TEMP "nox-cleanup-test.exe"
@@ -73,13 +102,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check UI JavaScript syntax
-        run: node --check ui/app.js
-
-      - name: Fetch pinned zapret-win-bundle and generate SHA-256 manifest
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          & ./scripts/fetch-bundle.ps1
+          if (Get-Command node -ErrorAction SilentlyContinue) {
+            node --check ui/app.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "node not installed on this runner; JS syntax is checked in CI (windows-latest)."
+          }
+
+      - name: Fetch pinned zapret-win-bundle and generate SHA-256 manifest
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-bundle.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Nox release binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --release
@@ -88,7 +126,7 @@ jobs:
         run: rustc --edition 2021 installer/cleanup.rs -O -o src-tauri/target/release/nox-cleanup.exe
 
       - name: Build Inno Setup installer
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $candidates = @(
@@ -116,11 +154,11 @@ jobs:
           $sumsContent = "$hash  Nox-Setup-$env:APP_VERSION-x64.exe`n"
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/SHA256SUMS.txt"), $sumsContent, $utf8NoBom)
-          "INSTALLER_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "INSTALLER_SHA256=$hash`n", $utf8NoBom)
           Write-Host "Installer built: $installer (SHA-256: $hash)"
 
       - name: Create or update GitHub Release
-        shell: pwsh
+        shell: powershell
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -133,7 +171,7 @@ jobs:
           $notes = @'
           ## Nox __TAG__
 
-          Официальная сборка GitHub Actions (`windows-latest`) с проверкой тестов, файлом контрольных сумм `SHA256SUMS.txt` и аттестацией происхождения сборки (Build Provenance Attestation).
+          Официальная сборка GitHub Actions с проверкой тестов, файлом контрольных сумм `SHA256SUMS.txt` и аттестацией происхождения сборки (Build Provenance Attestation).
 
           ### Что нового в __TAG__
           - Бенчмарк `ALT` теперь передаёт `--ipset-exclude` и учитывает активный VPN, чтобы не конфликтовать с подключённым туннелем.
