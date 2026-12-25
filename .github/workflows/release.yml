@@ -6,10 +6,10 @@ on:
       runner:
         description: "Сборщик для релиза"
         type: choice
-        default: self-hosted
+        default: windows-latest
         options:
-          - self-hosted
           - windows-latest
+          - self-hosted
   push:
     tags:
       - "v*"
@@ -25,14 +25,14 @@ concurrency:
 
 jobs:
   release-windows:
-    runs-on: ${{ inputs.runner == 'windows-latest' && 'windows-latest' || 'self-hosted' }}
+    runs-on: ${{ inputs.runner == 'self-hosted' && 'self-hosted' || 'windows-latest' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Ensure local toolchain on PATH
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -50,17 +50,17 @@ jobs:
           }
 
       - name: Install Rust stable
-        if: ${{ inputs.runner == 'windows-latest' }}
+        if: ${{ inputs.runner != 'self-hosted' }}
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo artifacts
-        if: ${{ inputs.runner == 'windows-latest' }}
+        if: ${{ inputs.runner != 'self-hosted' }}
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
 
       - name: Resolve and validate version
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           $tauriVer = (Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
@@ -92,7 +92,7 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Run installer cleanup tests
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           $testExe = Join-Path $env:RUNNER_TEMP "nox-cleanup-test.exe"
@@ -102,7 +102,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check UI JavaScript syntax
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           if (Get-Command node -ErrorAction SilentlyContinue) {
@@ -113,7 +113,7 @@ jobs:
           }
 
       - name: Fetch pinned zapret-win-bundle and generate SHA-256 manifest
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-bundle.ps1
@@ -126,7 +126,7 @@ jobs:
         run: rustc --edition 2021 installer/cleanup.rs -O -o src-tauri/target/release/nox-cleanup.exe
 
       - name: Build Inno Setup installer
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $ErrorActionPreference = "Stop"
           $candidates = @(
@@ -158,7 +158,7 @@ jobs:
           Write-Host "Installer built: $installer (SHA-256: $hash)"
 
       - name: Create or update GitHub Release
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
